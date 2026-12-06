@@ -1,195 +1,36 @@
 # Agent guide for Verso
 
-Verso is a fast, modern e-reader for jailbroken Kindles, written in Rust:
-crengine for books, FBInk for the e-ink screen, and a desktop simulator for
-development. It is in public beta (Verso 0.2.0 Beta).
+## Start here
 
-## What to read
+- **Code changes:** read the affected code and its `//!` module comment. For a split module, use `rg -n '^//!' <dir>` to find the child that owns the behavior; its parent holds shared types.
+- **Build, simulator, or release:** use [CONTRIBUTING.md](CONTRIBUTING.md#1-setup) for setup and commands, and [CI](.github/workflows/ci.yml) for the checks. For headless UI captures, start with `scripts/capture-*.py` and the shared [simulator helper](scripts/sim.py).
+- **Design or cross-module change:** read the relevant section of [architecture.md](docs/architecture.md). For user-visible behavior, read [user-guide.md](docs/user-guide.md); for hardware and firmware, read [kindle-notes.md](docs/kindle-notes.md). List headings before reading a long doc.
+- **External behavior:** verify claims about KOReader, Amazon's reader, hardware, or a library against source and Kindle notes first, then external docs if needed. Flag anything you could not verify.
+- **Named plan:** read that plan, keep its status markers current, and record consequential choices under “Decision / Why” after explaining the tradeoff. Only open other plans, archives, or research when asked.
 
-- **Always:** this file, the code you're changing, and its `//!` module comment.
-- **Split modules:** a big `foo.rs` keeps its types and has children in `foo/`,
-  with tests in `foo/tests.rs` plus `foo/tests/*.rs`. Pick a file with
-  `rg -n '^//!' <dir>` instead of opening the parent whole.
-- **For design work:** [docs/architecture.md](docs/architecture.md). For device
-  facts: [docs/kindle-notes.md](docs/kindle-notes.md). For what the user sees:
-  [docs/user-guide.md](docs/user-guide.md).
-- **The plan the task names**, if any. Read other plans, `notes/archive/` or
-  `notes/research/` only when asked.
-- **Big docs by section.** `docs/architecture.md` and `docs/user-guide.md` are
-  long: list their headings with `rg -n '^#' <file>` and read only the section
-  you need.
+## Invariants
 
-`notes/` is the maintainer's private, gitignored notes folder (plans, research,
-archive, roadmap, skills). It may not exist in your checkout. It is its own git
-repository: commit changes to it with `git -C notes …`, never in this one, and
-don't link paths inside it from public files.
+- **Worker ownership:** keep engine, disk scans, and network I/O off the UI thread. Before changing book opening, fonts, or worker lifetimes, read the [cross-module rules](docs/architecture.md#6-cross-module-rules) for crengine ownership, generations, prelayout, font registration, and `Store` self-cycles. Before changing dictionary I/O, check the `verso-dictionary` ownership in the [worker table](docs/architecture.md#3-threads-and-child-processes).
+- **Persistence:** only `Reader::after_present()` queues a presented page. Follow the [position-writer ordering rule](docs/architecture.md#position-writer-ordering-rule-storepositionrs) for book writes and flush barriers. Use `store::atomic_bytes` for durable writes; update annotations by writing a new record and swapping the manifest. Keep existing books, settings, reading state, and annotations compatible across updates.
+- **E-ink refresh:** screens redraw and `FrameDiff` finds damage. Widgets hint and screens force refreshes; presentation stays outside screens. Keep regions tight and consult the [waveform rules](docs/architecture.md#4-drawing-damage-tracking-and-e-ink-refresh) before changing when `Fast`, `Ui`, or flashing modes run.
+- **Bundled code:** leave `third_party/` unchanged; patch a build-time copy as `CRENGINE_FIXES` does. Ask before changing a submodule pointer. Check license compatibility and update [NOTICE.md](NOTICE.md) for new vendored assets or code.
 
-## Where things live
+## Verify and commit
 
-| Path | What |
-|---|---|
-| `crates/verso` | The app (`desktop` or `kindle` feature): `app.rs`, `screens/`, `ui/`, `gfx/`, `document/`, `store/`, `platform/`, `transfer/`, `update/` |
-| `crates/crengine-sys` | Builds and binds crengine; `CRENGINE_FIXES` in `build.rs` patches a copy |
-| `crates/fbink-sys`, `crates/hunspell-sys` | FBInk bindings; Hunspell with a safe stemming wrapper |
-| `crates/verso-update` | Release manifests, signatures, the `verso-release` packaging tool |
-| `crates/verso-dict` | The dictionary index format, prebuilt index adoption, and the pack builder (`vdict-build`) |
-| `crates/verso-wordforms`, `crates/verso-mdns` | Word-form packs (`vwf-build`); the mDNS responder |
-| `third_party/` | Git submodules. Never edit; fix at build time instead |
-| `dist/` | Launcher (`verso.sh`), KUAL entry, release components, `dictionaries/packs.toml` (the dictionary packs) |
-| `scripts/` | Deploy, package, Kindle tools, `perf/`, simulator captures (`capture-*.py` on the shared `sim.py`) |
-| `crates/verso/tests/fixtures` | Original EPUB fixtures for tests and captures |
-
-## Commands
-
-| Command | What it does |
-|---|---|
-| `cargo sim` | Desktop simulator (`-- --screenshot out.png --tap x,y …` renders headless; see `main.rs`) |
-| `cargo test` / `cargo test -p verso <filter>` | Full suite (seconds) / targeted tests |
-| `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` | Lint and format checks |
-| `cargo kindle-build` | Release build for the Kindle (armv7, cargo-zigbuild) |
-| `scripts/deploy.sh [--no-run]` | Build, install on the Kindle, run through the launcher, stream the log |
-| `scripts/kindle-awake.sh on\|off\|status` | Keep the Kindle from sleeping during device work |
-| `scripts/kindle-screenshot.sh [out]` | PNG of the Kindle's screen (read-only) |
-| `scripts/test-launcher.sh` | Launcher update and rollback tests with fake Kindle commands |
-| `scripts/test-package.sh`, `scripts/test-release.sh` | Package from existing Kindle builds (licenses, ELF guard); `release.sh`'s pre-release guard |
-| `scripts/package.sh` / `scripts/sign-release.sh` | Build a release / sign it (the user signs: the key has a password) |
-
-## Rules that break things
-
-- **Threads.** The main UI thread never blocks on the engine, disk scans or the
-  network. Only `verso-book` calls crengine, and stale replies are dropped by
-  generation. Only `verso-dictionary` owns dictionary files and Hunspell. Call
-  `prelayout.before_open` before opening a book. Worker clones of `Store` strip
-  the service handles (no self-cycles). Table: architecture.md §3.
-- **Position writes.** A page enters `verso-position` only from
-  `Reader::after_present()`, after it reached the screen. Every write about a
-  book (position, status, language, seen) goes through that one FIFO.
-  `books/<id>.json` is authoritative; `home.json` and `opened.json` are derived.
-  Close, sleep, relayout and quit send `Flush`. Details: architecture.md §5.
-- **Durable writes** go through `store::atomic_bytes`. Annotation records are
-  immutable: write a new record and swap the manifest.
-- **Damage and refresh.** Screens redraw the whole scene; `FrameDiff` finds what
-  changed. Widgets *hint* a mode for their area and screens *force* refreshes;
-  don't present from a screen. `Fast` is black and white only and leaves debt
-  that gets a `Ui` pass on lift; `Full` flashes, so use it only where
-  architecture.md §4 says. Keep refreshed areas tight: a change that grows them
-  costs time on e-ink.
-- **Fonts.** Every font in the configured folders must register, or every cached
-  `.cr3` is invalidated.
-- **The launcher owns the Kindle UI.** Rust never signals Amazon's processes.
+- **Code:** run targeted tests while editing, then `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo fmt --check` before committing. Add `cargo kindle-build --locked` for Kindle-only changes. Docs-only changes need no code checks.
+- **Tests:** use one test per rule at the lowest level that demonstrates it. Extend a scenario before adding a similar one. Reuse `scripts/sim.py` and `scripts/perf/redraw.py` for captures and timings. Capture changed UI in one orientation unless the layouts differ. Use the device only for hardware-dependent checks such as touch, refresh, integration, or a performance target.
+- **Commits:** keep bug fixes and completed plan phases self-contained; commit phase status updates in `notes/` separately. Record decisive checks and measurements in the commit body. Keep fork-specific guidance in a standalone commit; omit it from branches intended for upstream PRs. Ask before pushing or rewriting history.
+- **Worktrees:** run dependent plan phases and Kindle/emulator work sequentially in the same checkout. For independent work, use `scripts/worktree-create.sh <name>` and `scripts/worktree-remove.sh <name or path>` so the checkout has the local submodules and shared notes. Claude Code uses its worktree hooks instead (see [CLAUDE.md](CLAUDE.md)).
 
 ## On the Kindle
 
-It's someone's own reading device (`ssh kindle`). Follow the `verify` skill
-(`notes/skills/verify/`) for readiness, wake/app-closing and verification steps;
-these safety invariants always hold:
+`ssh kindle` is someone's reading device. Follow `notes/skills/verify/` for readiness and cleanup when available. If it is absent, ask before device writes rather than guessing the procedure.
 
-- Write only inside `/mnt/us/verso`, `/mnt/us/extensions/verso` and `/tmp`, plus
-  `/mnt/us/documents/Verso.sh` (the library launcher). Writing `/dev/fb0` and
-  sending touches to `/dev/input/event1` while Verso has grabbed it are fine.
-- Never run `mntroot`, `dd`, a factory reset or a firmware update, and never
-  touch `/var/local`, `/etc` or the jailbreak files.
-- Never kill or pause Amazon's UI by hand; only Verso's launcher pauses and
-  resumes it. Stopping a running Verso or KOReader cleanly (`SIGTERM`) is fine.
-- Keep the user's books, settings and reading state; experiment in isolated
-  state under `/mnt/us/verso/<name>-check`. When done, leave the Kindle UI
-  running, awake mode off, and the latest build installed
-  (`scripts/deploy.sh --no-run`).
+- Keep the user's books, settings, and reading state intact. Use isolated state under `/mnt/us/verso/<name>-check`.
+- Write only under `/mnt/us/verso`, `/mnt/us/extensions/verso`, `/tmp`, or to `/mnt/us/documents/Verso.sh`. Framebuffer writes to `/dev/fb0` and touches to `/dev/input/event1` while Verso has grabbed it are allowed. Never run `mntroot`, `dd`, a factory reset, or a firmware update; leave `/var/local`, `/etc`, and jailbreak files alone.
+- Let Verso's launcher pause and resume Amazon's UI; neither Rust nor manual commands may signal those processes. Stop Verso or KOReader cleanly with `SIGTERM` when needed. After device verification, leave the Kindle UI running, awake mode off, and the verified build installed (`scripts/deploy.sh --no-run`).
 
-## What goes where
+## Keep documentation at its source
 
-| Knowledge | Goes in |
-|---|---|
-| How the parts fit: crates, layers, threads, data flow, file formats, cross-module rules | `docs/architecture.md` (about 400 lines) |
-| How one module works inside | Its `//!` doc comment |
-| Why code looks odd and must not be "fixed" | A comment at that code |
-| What the user sees and does | `docs/user-guide.md` (no line budget; see below) |
-| Device facts | `docs/kindle-notes.md` (about 400 lines) |
-| Measurements, timings, verification results | The commit message; `notes/` if worth keeping |
-| History, rejected options, planning debate | `notes/` only |
-
-For the agent docs (`architecture.md`, `kindle-notes.md`), test each line:
-would an agent make a mistake without it, and can't it find this out from the
-code in a minute? Otherwise leave it out. A change that would push one past its
-budget first cuts or merges something.
-
-The user guide is for readers, not agents, so it has no line budget. It covers
-what users see and do, how to do it, defaults, and the limits they'll run into.
-It leaves out internals, history, notes about one release, and lists the screen
-already shows. Write full, plain sentences, one idea per sentence. To make
-room, cut a whole fact that doesn't earn its place; never shorten a sentence
-until it's hard to read. Test: would someone new to Verso understand it on the
-first read?
-
-When a plan is done, update the public docs for what the feature added or
-changed, and move the plan to `notes/archive/` (listed in its `README.md`).
-
-## Tests
-
-- **One test per rule**, at the lowest level that shows it. Before writing one,
-  ask what regression it catches that no other test does. Extend an existing
-  table or scenario rather than adding a near-copy.
-- Targeted tests while working; the full suite, `cargo clippy --all-targets -- -D warnings`
-  and `cargo fmt --check` once before committing, plus `cargo kindle-build` when
-  changing Kindle-only code.
-- Simulator captures only for new or changed UI, in one orientation unless the
-  layouts differ. Device checks only for what needs the device: touch, refresh,
-  device integration, performance on paths with a target.
-- Extend the shared helpers (`scripts/sim.py`, `scripts/perf/redraw.py`) instead
-  of writing new scripts from scratch.
-
-## Commits
-
-- **One commit per finished plan phase**, with its status markers updated in the
-  plan (and committed in `notes/`). Split a genuinely large phase into a few
-  self-contained commits, not a stream of small ones. Don't wait to be asked.
-- **Bug fixes** get their own commit right after fixing and validating, unless
-  something requested is undone or needs the user's decision: then report.
-- Keep unrelated workspace changes out of a commit.
-- **Docs-only changes need no builds, tests or linters.** For code, validate once
-  before committing and reuse passing results while the code is unchanged; a
-  test run counts as a build.
-- Messages: a one-line summary, then a few lines on what and why, and any
-  measurements.
-- Never push, force-push, rewrite history or change a `third_party/` submodule
-  pointer without asking.
-
-## Worktrees
-
-- Run a plan's phases, and anything on the Kindle or in the emulator, one after
-  another in this checkout: each phase builds on the commit before it, and
-  there is one device.
-- Use a worktree only for independent work that ends in its own commit and
-  doesn't edit the files that work running beside it edits. Its first build
-  takes about a minute and 3 GB.
-- Create one with `scripts/worktree-create.sh <name>` (it prints the path)
-  and remove it with `scripts/worktree-remove.sh <name or path>`, not with
-  `git worktree` directly. The script links `notes/`, `testbooks/` and the
-  skills to the main checkout's and fills `third_party/` from it without the
-  network. `notes/` there is the shared one; commit to it with `git -C notes`
-  as usual. Removal refuses a worktree with uncommitted changes.
-
-## Working with the user
-
-- **Questions get answers; instructions get action.** "How would we…", "what do
-  you think…", "can we…": research and answer, then wait. "Implement Phase 5",
-  "fix this", pasted text with "implement this": do it, no second go-ahead.
-- **Work from the plan the task names** and keep its status markers (✅ 🔄 ⬜)
-  current. Make routine decisions yourself. For significant ones (a new library,
-  an engine, an approach) explain the tradeoffs with a recommendation first, and
-  record a short "Decision / Why" note in the plan.
-- **Ask for help** when you need the user to do something, and say why.
-- **Write-ups go to `notes/`.** When asked for a document, write-up or
-  findings, write markdown in `notes/` (e.g. `notes/research/<topic>.md`), not
-  a hosted document.
-- **Push back** plainly on features that are very hard, unconventional or likely
-  to hurt performance.
-- **Check outside facts that carry an answer.** When an answer or pushback rests
-  on what KOReader, Amazon's reader, the hardware or a library does, check it
-  first: `third_party/` headers and source, `docs/kindle-notes.md`, then the
-  web. If you can't, say it's unchecked and don't let the recommendation hinge
-  on it.
-- **Beta compatibility:** refactor internal code cleanly without shims,
-  but keep existing users' books, settings, reading state and annotations
-  working across updates (migrate or fall back cleanly when changing persisted
-  formats).
+- Put cross-module rules in `docs/architecture.md`, module internals in `//!`, and surprising constraints beside the code. Keep `docs/architecture.md` and `docs/kindle-notes.md` near 400 lines each; trim before expanding. Put reader-facing behavior, defaults, and limits in `docs/user-guide.md`, not implementation details or release history.
+- Put private plans, write-ups, and rejected options in `notes/`, a separate gitignored repo that may be absent. Commit there with `git -C notes`; never link private notes from public files. When a plan is complete, update the affected public docs, move the plan to `notes/archive/`, and list it in the archive README.
