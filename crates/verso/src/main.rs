@@ -341,6 +341,7 @@ fn run() -> Result<i32> {
         .with_accelerometer(model.accelerometer)
         .with_page_animation(model.page_animation);
     store.set_orientation_shown(orientation);
+    readalong::extract::clear_leftovers(store.readalong_cache());
     // Where people put sleep pictures, over USB or the Files tab.
     if let Err(e) = std::fs::create_dir_all(store.sleep_dir()) {
         log::warn!("creating {}: {e}", store.sleep_dir().display());
@@ -727,6 +728,8 @@ fn run() -> Result<i32> {
     let code = app.exit_code();
     // Screens let go of Wi-Fi as they close; a switch that starts still finishes.
     drop(app);
+    // Their narration stopped with them: its files go before the process does.
+    readalong::worker::join_all();
     store.wifi().shutdown();
     log::info!("bye{}", if code == 0 { String::new() } else { format!(" (exit code {code} for the launcher)") });
     Ok(code)

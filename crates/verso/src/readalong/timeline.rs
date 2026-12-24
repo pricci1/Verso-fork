@@ -19,9 +19,11 @@ pub struct Timeline {
     resources: Vec<Resource>,
     chapters: HashMap<usize, usize>,
     duration: f64,
+    /// For each clip, the first clip of its passage and the passage's audio end.
+    passages: Vec<(usize, f64)>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct BookProgress {
     pub elapsed: Option<f64>,
     pub duration: f64,
@@ -56,12 +58,27 @@ impl Timeline {
             let ordinal = chapters.len() + 1;
             chapters.entry(clip.spine_index).or_insert(ordinal);
         }
+        // Adjacent clips can split the audio of one text target: progress is
+        // estimated over their whole contiguous span.
+        let mut passages: Vec<(usize, f64)> = Vec::with_capacity(clips.len());
+        for (i, clip) in clips.iter().enumerate() {
+            let continues = i.checked_sub(1).map(|p| &clips[p]).is_some_and(|previous| {
+                same_target(previous, clip)
+                    && previous.audio_path == clip.audio_path
+                    && previous.clip_end == clip.clip_begin
+            });
+            let first = if continues { passages[i - 1].0 } else { i };
+            passages.push((first, clip.clip_end));
+            for passage in &mut passages[first..] {
+                passage.1 = clip.clip_end;
+            }
+        }
         let mut duration = 0.0;
         for resource in &mut resources {
             resource.offset = duration;
             duration += resource.end - resource.begin;
         }
-        Ok(Self { clips, by_path, resources, chapters, duration })
+        Ok(Self { clips, by_path, resources, chapters, duration, passages })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -69,14 +86,42 @@ impl Timeline {
     }
 
     pub fn lookup(&self, path: &str, position: f64) -> Option<&Clip> {
+        Some(&self.clips[self.index_at(path, position)?])
+    }
+
+    /// The index of the clip playing at `position` of an audio resource.
+    pub fn index_at(&self, path: &str, position: f64) -> Option<usize> {
         let resource = &self.resources[*self.by_path.get(path)?];
         let i = resource.clips.partition_point(|&i| self.clips[i].clip_begin <= position);
-        let clip = &self.clips[resource.clips[i.checked_sub(1)?]];
-        (position < clip.clip_end).then_some(clip)
+        let index = resource.clips[i.checked_sub(1)?];
+        (position < self.clips[index].clip_end).then_some(index)
+    }
+
+    /// The first clip of the passage `index` belongs to: consecutive clips of
+    /// one text target over one stretch of audio.
+    pub fn passage(&self, index: usize) -> usize {
+        self.passages[index].0
+    }
+
+    /// The audio the passage of `index` covers.
+    #[allow(dead_code)] // For page crossings, in the next commit.
+    pub fn passage_span(&self, index: usize) -> (f64, f64) {
+        let (first, end) = self.passages[index];
+        (self.clips[first].clip_begin, end)
+    }
+
+    /// The next distinct target in the same XHTML, which bounds this
+    /// passage's text.
+    #[allow(dead_code)] // The reader resolves passages in the next commit.
+    pub fn next_target(&self, index: usize) -> Option<&Clip> {
+        let clip = &self.clips[index];
+        self.clips[index + 1..]
+            .iter()
+            .take_while(|c| c.spine_index == clip.spine_index && c.text_path == clip.text_path)
+            .find(|c| c.text_fragment != clip.text_fragment)
     }
 
     /// Resource extents include gaps, but exclude unreferenced leading and trailing audio.
-    #[allow(dead_code)] // Used by Phase 3.
     pub fn book_progress(&self, path: &str, position: f64) -> BookProgress {
         let elapsed = self.by_path.get(path).filter(|_| position.is_finite()).map(|&i| {
             let r = &self.resources[i];
@@ -89,6 +134,10 @@ impl Timeline {
             chapter_count: self.chapters.len(),
         }
     }
+}
+
+fn same_target(a: &Clip, b: &Clip) -> bool {
+    a.spine_index == b.spine_index && a.text_path == b.text_path && a.text_fragment == b.text_fragment
 }
 
 #[cfg(test)]
@@ -128,6 +177,25 @@ mod tests {
         let error =
             Timeline::new(vec![clip("a", 3.0, 5.0, 1), clip("b", 0.0, 2.0, 2), clip("a", 2.0, 6.0, 3)]).unwrap_err();
         assert!(error.to_string().contains("non-monotonic"));
+    }
+
+    #[test]
+    fn passages_join_contiguous_clips_of_one_target_and_stop_at_the_next() {
+        let named = |fragment: &str, begin, end| Clip { text_fragment: fragment.into(), ..clip("a", begin, end, 1) };
+        let timeline = Timeline::new(vec![
+            named("one", 0.0, 1.0),
+            named("one", 1.0, 3.0),
+            // A gap starts a new span for the same target.
+            named("one", 4.0, 5.0),
+            named("two", 5.0, 6.0),
+        ])
+        .unwrap();
+        assert_eq!([0, 1, 2, 3].map(|i| timeline.passage(i)), [0, 0, 2, 3]);
+        assert_eq!(timeline.passage_span(0), (0.0, 3.0));
+        assert_eq!(timeline.passage_span(1), (0.0, 3.0));
+        assert_eq!(timeline.passage_span(2), (4.0, 5.0));
+        assert_eq!(timeline.next_target(0).unwrap().text_fragment, "two");
+        assert_eq!(timeline.next_target(3), None);
     }
 
     #[test]

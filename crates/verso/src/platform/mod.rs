@@ -8,6 +8,7 @@ use anyhow::Result;
 use crate::geom::{Point, Rect};
 use crate::gfx::{Canvas, ColorMode};
 
+pub mod audio;
 pub mod awake;
 pub mod bluetooth;
 #[cfg(feature = "desktop")]
