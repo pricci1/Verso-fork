@@ -96,6 +96,8 @@ pub struct RelayoutState {
     pub in_stats: Option<stats::Resume>,
     /// First-time setup was open on top, on this page.
     pub setup: Option<setup::SetupResume>,
+    /// The open book's detection and playback, which go on through the turn.
+    pub narration: Option<reader::NarrationCarried>,
     /// The last book generation used, so the reopened book's replies never
     /// mix with ones still on their way to the old reader.
     pub book_generation: u64,
@@ -160,9 +162,6 @@ pub trait Screen {
 
     /// The screen pushed over this one closed; this one is on top again.
     fn on_return(&mut self, _cx: &mut EventCx) {}
-
-    #[cfg(all(feature = "desktop", debug_assertions))]
-    fn fixed_narration_clip(&mut self, _index: usize, _cx: &mut EventCx) {}
 
     /// Whether the app shows something over this screen: the Top Drawer, a
     /// prompt or notice, or a screen pushed on top. Set before each

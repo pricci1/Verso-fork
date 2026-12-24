@@ -104,21 +104,9 @@ impl Timeline {
     }
 
     /// The audio the passage of `index` covers.
-    #[allow(dead_code)] // For page crossings, in the next commit.
     pub fn passage_span(&self, index: usize) -> (f64, f64) {
         let (first, end) = self.passages[index];
         (self.clips[first].clip_begin, end)
-    }
-
-    /// The next distinct target in the same XHTML, which bounds this
-    /// passage's text.
-    #[allow(dead_code)] // The reader resolves passages in the next commit.
-    pub fn next_target(&self, index: usize) -> Option<&Clip> {
-        let clip = &self.clips[index];
-        self.clips[index + 1..]
-            .iter()
-            .take_while(|c| c.spine_index == clip.spine_index && c.text_path == clip.text_path)
-            .find(|c| c.text_fragment != clip.text_fragment)
     }
 
     /// Resource extents include gaps, but exclude unreferenced leading and trailing audio.
@@ -180,7 +168,7 @@ mod tests {
     }
 
     #[test]
-    fn passages_join_contiguous_clips_of_one_target_and_stop_at_the_next() {
+    fn passages_join_contiguous_clips_of_one_target() {
         let named = |fragment: &str, begin, end| Clip { text_fragment: fragment.into(), ..clip("a", begin, end, 1) };
         let timeline = Timeline::new(vec![
             named("one", 0.0, 1.0),
@@ -194,8 +182,6 @@ mod tests {
         assert_eq!(timeline.passage_span(0), (0.0, 3.0));
         assert_eq!(timeline.passage_span(1), (0.0, 3.0));
         assert_eq!(timeline.passage_span(2), (4.0, 5.0));
-        assert_eq!(timeline.next_target(0).unwrap().text_fragment, "two");
-        assert_eq!(timeline.next_target(3), None);
     }
 
     #[test]

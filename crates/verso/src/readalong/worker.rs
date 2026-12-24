@@ -50,7 +50,7 @@ pub struct Update {
     /// How many of the passage's crossing times have passed.
     pub crossed: usize,
     /// The last request handled.
-    done: u64,
+    pub done: u64,
 }
 
 pub struct Session {
@@ -102,6 +102,17 @@ impl Session {
     /// A request hasn't been answered yet.
     pub fn pending(&self) -> bool {
         self.update().done < self.sent.get()
+    }
+}
+
+/// The reader's side of a session with no thread: the requests it sends and
+/// the updates it gets, for tests.
+#[cfg(test)]
+impl Session {
+    pub fn stub() -> (Self, mpsc::Receiver<(u64, Request)>, mpsc::Sender<Update>) {
+        let (requests, received) = mpsc::channel();
+        let (send, updates) = mpsc::channel();
+        (Self { requests, updates, sent: Cell::new(0), latest: RefCell::default() }, received, send)
     }
 }
 

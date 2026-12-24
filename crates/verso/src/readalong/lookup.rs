@@ -4,10 +4,12 @@
 //!
 //! `resolve` gives the range of a passage's first clip, or none when its
 //! target can't be read; `before(a, b)` says whether `a` precedes `b`.
-#![allow(dead_code)] // The reader asks in the next commit.
 
+use super::overlays::Overlays;
+use super::resolver;
 use super::timeline::Timeline;
-use crate::document::{Position, TextRange};
+use crate::document::{CreDocument, Position, TextRange};
+use std::cmp::Ordering::Less;
 
 type Resolve<'a> = dyn FnMut(usize) -> Option<TextRange> + 'a;
 type Before<'a> = dyn Fn(&Position, &Position) -> Option<bool> + 'a;
@@ -48,6 +50,23 @@ pub fn containing(
     passages(timeline, first, last).find(|&i| {
         resolve(i).is_some_and(|r| before(start, &r.end) == Some(true) && before(&r.start, end) == Some(true))
     })
+}
+
+/// The passage to start here: the first that ends after the top of `page`.
+pub fn on_or_after_page(doc: &CreDocument, overlays: &Overlays, page: usize) -> Option<usize> {
+    let top = doc.page_start(page)?;
+    let spine = resolver::spine_index(&top);
+    let mut resolve = |i| resolver::passage(doc, overlays, i);
+    let before = |a: &Position, b: &Position| doc.compare_positions(a, b).map(|o| o == Less);
+    at_or_after(&overlays.timeline, spine, &top, &mut resolve, &before)
+}
+
+/// The passage to read a selection from.
+pub fn selected(doc: &CreDocument, overlays: &Overlays, range: &TextRange) -> Option<usize> {
+    let chapters = (resolver::spine_index(&range.start), resolver::spine_index(&range.end));
+    let mut resolve = |i| resolver::passage(doc, overlays, i);
+    let before = |a: &Position, b: &Position| doc.compare_positions(a, b).map(|o| o == Less);
+    containing(&overlays.timeline, chapters, (&range.start, &range.end), &mut resolve, &before)
 }
 
 #[cfg(test)]

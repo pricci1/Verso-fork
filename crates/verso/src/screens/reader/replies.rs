@@ -341,6 +341,7 @@ impl Reader {
             _ => Turn::Jump,
         };
         self.stats_turn = turn;
+        self.narration_turns_to(page.generation, page.number);
         if turn == Turn::Forward {
             self.turned_forward_onto(&page);
         }

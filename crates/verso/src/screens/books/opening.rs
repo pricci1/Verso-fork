@@ -75,7 +75,12 @@ impl Books {
             .or_else(|| self.pending.as_ref().and_then(|snapshot| find(&snapshot.index)))
             .or_else(|| find(&self.store.library()));
         match book {
-            Some(book) => self.open_book(book, t),
+            Some(book) => {
+                self.open_book(book, t);
+                if let (Some(reader), Some(narration)) = (&mut self.reader, &state.narration) {
+                    reader.adopt_narration(narration.clone());
+                }
+            }
             None => log::warn!("book {id} to reopen after turning the screen is gone"),
         }
     }

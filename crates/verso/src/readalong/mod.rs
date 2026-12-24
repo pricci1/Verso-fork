@@ -2,6 +2,7 @@
 //! playback.
 
 pub mod coordinator;
+pub mod crossing;
 pub mod extract;
 pub mod lookup;
 pub mod overlays;

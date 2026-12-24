@@ -11,6 +11,7 @@ mod jumping;
 mod koreader_sync;
 mod languages;
 mod menus;
+mod narration;
 mod pdf_view;
 mod redrawing;
 mod searching;

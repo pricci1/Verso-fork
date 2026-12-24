@@ -20,7 +20,7 @@ impl Reader {
         if step > 0 && self.at_end() {
             self.open_end(cx);
         } else if let Some((page, part)) = self.neighbour(step > 0) {
-            self.go_to_part(page, part, true, cx);
+            self.go_to_part(page, part, true, true, cx);
         }
     }
     /// The last page is on screen, laid out, with no turn under way.
@@ -100,10 +100,11 @@ impl Reader {
     /// `stepping`: a page turn rather than a jump (the progress slider), for
     /// reading speed and the end of the book.
     pub(super) fn go_to(&mut self, page: usize, stepping: bool, cx: &mut EventCx) {
-        self.go_to_part(page, 0, stepping, cx);
+        self.go_to_part(page, 0, stepping, stepping, cx);
     }
-    /// `go_to` a part of a PDF page (`LAST_PART` for its last).
-    fn go_to_part(&mut self, page: usize, part: usize, stepping: bool, cx: &mut EventCx) {
+    /// `go_to` a part of a PDF page (`LAST_PART` for its last). `animate`: a
+    /// turn to show as one, which a Follow turn is without being a step.
+    pub(super) fn go_to_part(&mut self, page: usize, part: usize, stepping: bool, animate: bool, cx: &mut EventCx) {
         if self.laying_out || self.layout_at.is_some() || self.pages == 0 {
             return;
         }
@@ -115,7 +116,7 @@ impl Reader {
         self.jump = 0;
         self.jump_destination = None;
         let forward = (page, part) > (self.target, self.target_part);
-        self.turn_direction = stepping.then_some(if forward { TurnDirection::Forward } else { TurnDirection::Back });
+        self.turn_direction = animate.then_some(if forward { TurnDirection::Forward } else { TurnDirection::Back });
         self.target = page;
         self.target_part = part;
         self.turn_pending = true;

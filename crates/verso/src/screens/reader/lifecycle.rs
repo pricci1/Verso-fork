@@ -124,6 +124,7 @@ impl Reader {
         // The page buffers go before the book thread trims the heap on Close.
         self.shown = None;
         self.cache.reset(self.cache.generation);
+        self.end_narration();
         self.worker.send(Command::Close);
         Ok(())
     }

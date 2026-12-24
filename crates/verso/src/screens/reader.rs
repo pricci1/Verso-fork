@@ -57,6 +57,7 @@ use book_language::BookLanguage;
 use end::{EndEvent, EndSheet};
 use image_viewer::ImageViewer;
 use layout::{LayoutEvent, LayoutView};
+pub use readalong::Carried as NarrationCarried;
 use search::{Origin, SearchBar, SearchView, Session};
 use selection::SelectionState;
 use std::rc::Rc;
@@ -133,9 +134,7 @@ pub struct Reader {
     language: BookLanguage,
     /// The book file, for language detection and the next book in its folder.
     book_path: Option<std::path::PathBuf>,
-    overlay_detection: Option<readalong::Detection>,
-    readalong: Option<crate::readalong::overlays::Overlays>,
-    narration: readalong::Narration,
+    narration: readalong::ReadAlong,
     /// When to open the dictionaries' indexes in the background: a moment
     /// after the first page is on screen, once per open book.
     dictionary_prepare_at: Option<Instant>,
@@ -344,9 +343,7 @@ impl Reader {
             dictionary: None,
             language: BookLanguage::default(),
             book_path: None,
-            overlay_detection: None,
-            readalong: None,
-            narration: readalong::Narration::default(),
+            narration: readalong::ReadAlong::default(),
             dictionary_prepare_at: None,
             search: Session::default(),
             search_bar: None,

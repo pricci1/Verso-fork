@@ -116,6 +116,7 @@ impl Screen for Books {
         state.open_book = self.open_book_id().map(str::to_owned);
         state.library_open = self.is_in_library();
         state.book_generation = self.reader.as_ref().map_or(self.generation, Reader::generation);
+        state.narration = self.reader.as_ref().map(Reader::carry_narration);
     }
     /// Home and Library in their normal states: no book, sheet, menu,
     /// search, multi-select or Cut-and-paste.
@@ -400,13 +401,6 @@ impl Screen for Books {
             reader.finish_batch(cx);
         }
     }
-    #[cfg(all(feature = "desktop", debug_assertions))]
-    fn fixed_narration_clip(&mut self, index: usize, cx: &mut EventCx) {
-        if let Some(reader) = &mut self.reader {
-            reader.fixed_narration_clip(index, cx);
-        }
-    }
-
     /// Page buttons turn an open book's pages; in the library they page the
     /// browsing grid or a details sheet as a swipe would.
     fn on_key(&mut self, key: crate::platform::KeyAction, cx: &mut EventCx) -> Action {

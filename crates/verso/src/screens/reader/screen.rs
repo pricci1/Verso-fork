@@ -165,12 +165,8 @@ impl Screen for Reader {
             let line = t.mm(0.2).max(1);
             let line = if cx.canvas.mode() == crate::gfx::ColorMode::Color32 { line * 3 / 2 } else { line };
             crate::document::thread::Paint::draw(&page.painted, cx.canvas, line);
-            if self.narration.page == Some((page.generation, page.number))
-                && page.generation == self.cache.generation
-                && !self.laying_out
-                && !self.trying
-            {
-                for &rect in &self.narration.marks {
+            if page.generation == self.cache.generation && !self.laying_out && !self.trying {
+                for &rect in self.narration_marks((page.generation, page.number)) {
                     cx.canvas.fill_rect(rect, INK);
                 }
             }
@@ -432,12 +428,6 @@ impl Screen for Reader {
         }
         self.update_narration(cx);
     }
-    #[cfg(all(feature = "desktop", debug_assertions))]
-    fn fixed_narration_clip(&mut self, index: usize, cx: &mut EventCx) {
-        self.narration.clip = Some(index);
-        self.reset_narration_page(cx);
-        self.update_narration(cx);
-    }
     fn on_background(&mut self, cx: &mut EventCx) {
         if self.store.settings_saves() != self.settings_seen {
             // Settings (perhaps opened over this book) saved: apply what the
@@ -536,6 +526,7 @@ impl Screen for Reader {
         if let Err(e) = self.save_all() {
             log::error!("saving before sleep: {e:#}");
         }
+        self.sleep_narration();
         // Sleep interrupts reading; after wake the bars show the new time.
         self.bars.sampler.reset();
         self.bars.live_due = true;

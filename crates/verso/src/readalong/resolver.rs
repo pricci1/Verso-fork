@@ -2,7 +2,7 @@
 //! for similar text elsewhere in the book. Ported from KOReadalong's
 //! `fragmentresolver.lua`.
 
-use super::overlays::Clip;
+use super::overlays::{Clip, Overlays};
 use crate::document::{CreDocument, Position, TextRange};
 use std::cmp::Ordering::Less;
 
@@ -10,7 +10,7 @@ const MAX_STEPS: usize = 4096;
 
 /// crengine serializes position paths with explicit indexes even where the
 /// KOReader normalized spelling omits the `[1]`.
-fn spine_index(position: &Position) -> Option<usize> {
+pub fn spine_index(position: &Position) -> Option<usize> {
     let mut path = position.0.strip_prefix('/')?.split('/');
     if !matches!(path.next()?, "body" | "body[1]") {
         return None;
@@ -40,6 +40,12 @@ fn anchor(doc: &CreDocument, clip: &Clip) -> Option<Position> {
     let position = doc.fragment_position(clip.spine_index, id)?;
     let position = doc.normalize_position(&position)?;
     (spine_index(&position)? == clip.spine_index).then_some(position)
+}
+
+/// The passage starting at clip `index`.
+pub fn passage(doc: &CreDocument, overlays: &Overlays, index: usize) -> Option<TextRange> {
+    let (clip, following) = overlays.timeline.clips.get(index..)?.split_first()?;
+    resolve(doc, clip, following)
 }
 
 /// The next distinct target can bound this passage only within its XHTML.
