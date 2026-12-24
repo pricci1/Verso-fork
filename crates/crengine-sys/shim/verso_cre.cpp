@@ -1691,6 +1691,162 @@ int verso_cre_fragment_position(VersoCreDoc *doc, unsigned spine_index, const ch
 int verso_cre_page_position(VersoCreDoc *doc, char *buf, int len) {
     GUARD(-1, { return copy_lstring8(doc->page_position, buf, len); })
 }
+
+static ldomXPointerEx readalong_pointer(VersoCreDoc *doc, const char *value) {
+    if (!value || !*value) return ldomXPointerEx();
+    ldomXPointerEx p = doc->view->getDocument()->createXPointer(Utf8ToUnicode(value));
+    if (p.isText() && p.getOffset() > p.getNode()->getText().length()) return ldomXPointerEx();
+    return p;
+}
+
+int verso_cre_normalize_position(VersoCreDoc *doc, const char *position, char *buf, int len) {
+    GUARD(-1, {
+        auto p = readalong_pointer(doc, position);
+        return p.isNull() ? -1 : copy_utf8(p.toStringV2(), buf, len);
+    })
+}
+
+static bool readalong_visible(ldomNode *node) {
+    for (; node; node = node->getParentNode()) {
+        if (!node->isElement()) continue;
+        if (node->getRendMethod() == erm_invisible) return false;
+        auto style = node->getStyle();
+        if (!style.isNull() && style->visibility >= css_v_hidden) return false;
+    }
+    return true;
+}
+
+int verso_cre_next_visible_char(VersoCreDoc *doc, const char *position, char *buf, int len) {
+    GUARD(-1, {
+        auto p = readalong_pointer(doc, position);
+        if (p.isNull()) return -1;
+        do {
+            if (p.isText() && !readalong_visible(p.getNode())) p.setOffset(p.getNode()->getText().length());
+            if (!p.nextVisibleChar()) return -1;
+        } while (!readalong_visible(p.getNode()));
+        return copy_utf8(p.toStringV2(), buf, len);
+    })
+}
+
+int verso_cre_compare_positions(VersoCreDoc *doc, const char *left, const char *right) {
+    GUARD(-2, {
+        auto a = readalong_pointer(doc, left);
+        auto b = readalong_pointer(doc, right);
+        return a.isNull() || b.isNull() ? -2 : a.compare(b);
+    })
+}
+
+// Leaf blocks (including headings and paragraphs in the fixture) are valid.
+// A container with nested blocks is not a single narrated passage.
+static bool readalong_target(ldomNode *root, ldomNode *node) {
+    if (node->isText()) return true;
+    auto style = node->getStyle();
+    if (node->isImage() || node->getNodeId() == el_br || node->getNodeId() == el_ruby
+            || !readalong_visible(node)
+            || (node != root && !style.isNull() && style->display != css_d_inline)) return false;
+    for (unsigned i = 0; i < node->getChildCount(); ++i)
+        if (!readalong_target(root, node->getChildNode(i))) return false;
+    return true;
+}
+
+static bool repeated_id(ldomNode *tree, ldomNode *anchor, const lString32 &id) {
+    if (tree->isText()) return false;
+    if (tree != anchor && tree->getAttributeValue(attr_id) == id) return true;
+    for (unsigned i = 0; i < tree->getChildCount(); ++i)
+        if (repeated_id(tree->getChildNode(i), anchor, id)) return true;
+    return false;
+}
+
+int verso_cre_range_text(VersoCreDoc *doc, const char *start, const char *end, char *buf, int len) {
+    GUARD(-1, {
+        auto a = readalong_pointer(doc, start);
+        if (a.isNull()) return -1;
+        if (!end) {
+            // Match against the element's own text, independent of the range collector.
+            ldomNode *node = a.getNode();
+            if (!node->isElement() || !readalong_target(node, node)) return -1;
+            const auto id = node->getAttributeValue(attr_id);
+            ldomNode *fragment = node;
+            while (fragment && fragment->getNodeId() != el_DocFragment) fragment = fragment->getParentNode();
+            if (id.empty() || !fragment || repeated_id(fragment, node, id)) return -1;
+            auto text = node->getText(0, 4096);
+            return text.length() > 4096 ? -1 : copy_utf8(text, buf, len);
+        }
+        auto b = readalong_pointer(doc, end);
+        if (b.isNull() || a.compare(b) > 0) return -1;
+        return copy_utf8(ldomXRange(a, b).getRangeText('\n', 0, NULL, true), buf, len);
+    })
+}
+
+int verso_cre_position_page(VersoCreDoc *doc, const char *position) {
+    GUARD(-1, {
+        if (!doc->partial_anchor.isNull()) return -1;
+        auto p = readalong_pointer(doc, position);
+        if (p.isNull() || p.toPoint().y < 0) return -1;
+        return doc->view->getBookmarkPage(p);
+    })
+}
+
+int verso_cre_page_start(VersoCreDoc *doc, int page, char *buf, int len) {
+    GUARD(-1, {
+        LVDocView *v = doc->view;
+        if (!doc->partial_anchor.isNull() || page < 0 || page >= v->getPageCount()) return -1;
+        auto visible = v->getPageDocumentRange(v->getInternalPageNumber(page));
+        return visible.isNull() ? -1 : copy_utf8(visible->getStart().toStringV2(), buf, len);
+    })
+}
+
+int verso_cre_passage_rects(VersoCreDoc *doc, int page, const char *start, const char *end,
+                            VersoCreRect *rects, VersoCreLine *lines, int capacity) {
+    GUARD(-1, {
+        LVDocView *v = doc->view;
+        if (!doc->partial_anchor.isNull() || page < 0 || page >= v->getPageCount()) return -1;
+        auto a = readalong_pointer(doc, start);
+        auto b = readalong_pointer(doc, end);
+        if (a.isNull() || b.isNull() || a.compare(b) >= 0) return -1;
+        const int internal = v->getInternalPageNumber(page);
+        auto visible = v->getPageDocumentRange(internal);
+        if (visible.isNull()) return 0;
+        if (a.compare(visible->getStart()) < 0) a = visible->getStart();
+        if (b.compare(visible->getEnd()) > 0) b = visible->getEnd();
+        if (a.compare(b) >= 0) return 0;
+
+        // The single-page docToWindowPoint transform, for the requested
+        // page's bounds rather than the view's current page.
+        lvRect frame;
+        v->getPageRectangle(internal, frame);
+        const int top = v->getPageStartY(internal);
+        const int bottom = top + v->getPageHeight(internal);
+        const int dx = frame.left + v->getPageMargins().left;
+        const int dy = v->getPageHeaderHeight() + v->getPageMargins().top - top;
+        ldomXRange range(a, b);
+        LVArray<lvRect> raw;
+        range.getSegmentRects(raw);
+        std::vector<lvRect> kept;
+        for (int i = 0; i < raw.length(); ++i) {
+            const auto &r = raw[i];
+            if (r.top >= top && r.bottom <= bottom && r.right > r.left && r.bottom > r.top)
+                kept.push_back(r);
+        }
+        const int count = (int)kept.size();
+        if (rects && lines && capacity >= count && count) {
+            std::vector<VersoCreLine> text_lines;
+            segment_lines(range, kept, text_lines);
+            for (int i = 0; i < count; ++i) {
+                const auto &r = kept[i];
+                rects[i].left = r.left + dx;
+                rects[i].top = r.top + dy;
+                rects[i].right = r.right + dx;
+                rects[i].bottom = r.bottom + dy;
+                lines[i] = text_lines[i];
+                const int baseline = lines[i].baseline;
+                lines[i].baseline = baseline >= top && baseline < bottom ? baseline + dy : -1;
+            }
+        }
+        return count;
+    })
+}
+
 int verso_cre_restore(VersoCreDoc *doc, const char *position) {
     GUARD(-1, {
         ldomXPointer pos = doc->view->getDocument()->createXPointer(Utf8ToUnicode(position));

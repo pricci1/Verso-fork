@@ -871,6 +871,14 @@ impl App {
         });
         self.finish_dark_wait_if_ready();
     }
+
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    pub fn fixed_narration_clip(&mut self, index: usize) {
+        self.with_screen(|screen, cx| {
+            screen.fixed_narration_clip(index, cx);
+            Action::None
+        });
+    }
     /// True once after a frame that showed a page turn.
     pub fn take_page_turn(&mut self) -> bool {
         self.stack.last_mut().is_some_and(|s| s.take_page_turn())

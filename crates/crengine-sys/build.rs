@@ -518,6 +518,23 @@ fn copy_dir(from: &Path, to: &Path) {
 
 /// Small fixes to crengine: (file, text to find, replacement).
 const CRENGINE_FIXES: &[(&str, &str, &str)] = &[
+    // Read-along needs the same text collector as selection, without its
+    // final soft-hyphen filter. Existing callers still get filtered text.
+    (
+        "crengine/include/lvtinydom.h",
+        "LVArray<ldomNode*> * imageNodes=NULL);",
+        "LVArray<ldomNode*> * imageNodes=NULL, bool keepSoftHyphens=false);",
+    ),
+    (
+        "crengine/src/lvtinydom.cpp",
+        "ldomXRange::getRangeText( lChar32 blockDelimiter, lChar32 imageReplacement, LVArray<ldomNode*> * imageNodes )",
+        "ldomXRange::getRangeText( lChar32 blockDelimiter, lChar32 imageReplacement, LVArray<ldomNode*> * imageNodes, bool keepSoftHyphens )",
+    ),
+    (
+        "crengine/src/lvtinydom.cpp",
+        "return removeSoftHyphens( callback.getText() );",
+        "return keepSoftHyphens ? callback.getText() : removeSoftHyphens( callback.getText() );",
+    ),
     // Verso registers fonts from a list of their faces written on an earlier
     // start, so it doesn't open every font file each time (93 took 0.4–1.3 s
     // on the Kindle). Registering only some fonts instead would change

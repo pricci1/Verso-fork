@@ -9,6 +9,7 @@ use super::*;
 impl Reader {
     pub fn receive(&mut self, reply: Reply, cx: &mut EventCx) {
         match reply {
+            Reply::ReadAlong { generation, id, result } => self.narration_reply(generation, id, result, cx),
             reply @ Reply::Resolved { generation, preview, revision, .. } if generation == self.cache.generation => {
                 let current = if preview {
                     revision == self.annotations.import_id
@@ -263,6 +264,7 @@ impl Reader {
             }
             _ => {}
         }
+        self.update_narration(cx);
     }
     /// A toast over the page; without one, `draw` shows the error itself.
     fn report_error(&self, message: String, cx: &mut EventCx) {

@@ -1,4 +1,4 @@
-//! Settings → Reading: links to Text, Page layout, Tap zones and Highlights,
+//! Settings → Reading: links to Text, Page layout, Tap zones, Highlights and Read along,
 //! the page buttons (on Kindles with buttons), KOReader's progress,
 //! confirming exit and Keyboard layouts; plus the Tap zones, Highlights and
 //! Keyboard layouts pages.
@@ -76,9 +76,7 @@ impl Page for ReadingPage {
                 .keywords(&["sync", "position"]),
         );
         switches.push(
-            Row::switch("confirm_exit", "Confirm before exiting", s.confirm_exit)
-                .note("Ask before closing Verso, and whether to stop SSH if it’s running.")
-                .keywords(&["quit", "close", "ssh"]),
+            Row::switch("confirm_exit", "Confirm before exiting", s.confirm_exit).keywords(&["quit", "close", "ssh"]),
         );
         switches.push(
             Row::link("keyboard", PageId::KeyboardLayouts.title())
@@ -98,6 +96,9 @@ impl Page for ReadingPage {
                 Row::link("highlights", PageId::Highlights.title())
                     .value(PageId::Highlights.summary(store))
                     .opens(PageId::Highlights),
+                Row::link("read_along", PageId::ReadAlong.title())
+                    .value(PageId::ReadAlong.summary(store))
+                    .opens(PageId::ReadAlong),
             ]),
             Section::new(switches),
         ]
@@ -115,6 +116,9 @@ impl Page for ReadingPage {
             }
             ("highlights", RowEvent::Tap) => {
                 return Action::Push(PageId::Highlights.open(cx.theme, cx.screen, &self.env));
+            }
+            ("read_along", RowEvent::Tap) => {
+                return Action::Push(PageId::ReadAlong.open(cx.theme, cx.screen, &self.env));
             }
             ("swap", RowEvent::Switch(on)) => save(store, cx, "the page buttons", |s| s.swap_page_buttons = on),
             ("koreader", RowEvent::Switch(on)) => save(store, cx, "KOReader progress", |s| s.koreader_progress = on),
@@ -281,6 +285,32 @@ impl Page for HighlightsPage {
             }
             _ => false,
         };
+        Action::None
+    }
+}
+
+pub(super) struct ReadAlongPage(pub Store);
+
+impl Page for ReadAlongPage {
+    fn id(&self) -> PageId {
+        PageId::ReadAlong
+    }
+
+    fn sections(&self) -> Vec<Section> {
+        use crate::store::NarrationMark;
+        let mark = self.0.settings().narration_mark;
+        vec![Section::new(vec![Row::choice(
+            "narration_mark",
+            "Narration mark",
+            NarrationMark::ALL.map(NarrationMark::name).to_vec(),
+            NarrationMark::ALL.iter().position(|&m| m == mark),
+        )])]
+    }
+
+    fn on_row(&mut self, id: RowId, event: RowEvent, cx: &mut EventCx) -> Action {
+        if let ("narration_mark", RowEvent::Choose(i)) = (id, event) {
+            save(&self.0, cx, "the narration mark", |s| s.narration_mark = crate::store::NarrationMark::ALL[i]);
+        }
         Action::None
     }
 }

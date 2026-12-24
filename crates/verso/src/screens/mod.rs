@@ -161,6 +161,9 @@ pub trait Screen {
     /// The screen pushed over this one closed; this one is on top again.
     fn on_return(&mut self, _cx: &mut EventCx) {}
 
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    fn fixed_narration_clip(&mut self, _index: usize, _cx: &mut EventCx) {}
+
     /// Whether the app shows something over this screen: the Top Drawer, a
     /// prompt or notice, or a screen pushed on top. Set before each
     /// `after_present` and when a screen is pushed, so the reader's timer

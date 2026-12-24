@@ -1,0 +1,96 @@
+//! Resolves an exact EPUB media-overlay target on `verso-book`. Never searches
+//! for similar text elsewhere in the book. Ported from KOReadalong's
+//! `fragmentresolver.lua`.
+
+use super::overlays::Clip;
+use crate::document::{CreDocument, Position, TextRange};
+use std::cmp::Ordering::Less;
+
+const MAX_STEPS: usize = 4096;
+
+/// crengine serializes position paths with explicit indexes even where the
+/// KOReader normalized spelling omits the `[1]`.
+fn spine_index(position: &Position) -> Option<usize> {
+    let mut path = position.0.strip_prefix('/')?.split('/');
+    if !matches!(path.next()?, "body" | "body[1]") {
+        return None;
+    }
+    let wrapper = path.next()?.strip_prefix("DocFragment[")?.strip_suffix(']')?;
+    if wrapper.starts_with('0') || !wrapper.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let book_body = path.next()?.split('.').next()?;
+    if !matches!(book_body, "body" | "body[1]") {
+        return None;
+    }
+    wrapper.parse::<usize>().ok()?.checked_sub(1)
+}
+
+fn anchor(doc: &CreDocument, clip: &Clip) -> Option<Position> {
+    let id = &clip.text_fragment;
+    let lower = id.to_ascii_lowercase();
+    if id.is_empty()
+        || id.contains('#')
+        || id.chars().any(char::is_whitespace)
+        || lower.contains(":~:text=")
+        || lower.contains("%3a~%3atext%3d")
+    {
+        return None;
+    }
+    let position = doc.fragment_position(clip.spine_index, id)?;
+    let position = doc.normalize_position(&position)?;
+    (spine_index(&position)? == clip.spine_index).then_some(position)
+}
+
+/// The next distinct target can bound this passage only within its XHTML.
+/// Repeated consecutive clips for one fragment share the same passage.
+pub fn resolve(doc: &CreDocument, clip: &Clip, following: &[Clip]) -> Option<TextRange> {
+    let target = anchor(doc, clip)?;
+    let text = doc.target_text(&target)?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    let start = doc.next_visible_char(&target)?;
+    let next = following
+        .iter()
+        .take_while(|c| c.spine_index == clip.spine_index && c.text_path == clip.text_path)
+        .find(|c| c.text_fragment != clip.text_fragment);
+    let boundary = if let Some(next) = next {
+        let next = anchor(doc, next)?;
+        if doc.compare_positions(&target, &next)? != Less || doc.target_text(&next)?.trim().is_empty() {
+            return None;
+        }
+        let boundary = doc.next_visible_char(&next)?;
+        if doc.compare_positions(&start, &boundary)? != Less {
+            return None;
+        }
+        Some(boundary)
+    } else {
+        None
+    };
+
+    let mut range = TextRange { end: start.clone(), start };
+    let mut bytes = 0;
+    for _ in 0..MAX_STEPS {
+        let end = doc.next_visible_char(&range.end)?;
+        if doc.compare_positions(&range.end, &end)? != Less {
+            return None;
+        }
+        if let Some(boundary) = &boundary
+            && doc.compare_positions(&end, boundary)?.is_gt()
+        {
+            return None;
+        }
+        range.end = end;
+        let recovered = doc.range_text(&range)?;
+        // Inline transitions may move the end without adding bytes.
+        if recovered.len() < bytes || !text.starts_with(&recovered) {
+            return None;
+        }
+        if recovered == text {
+            return Some(range);
+        }
+        bytes = recovered.len();
+    }
+    None
+}

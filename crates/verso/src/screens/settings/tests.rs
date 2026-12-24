@@ -60,6 +60,7 @@ fn every_page_fits_every_screen() {
         errors.extend(fit(&t, screen, &store, reading::KeyboardLayoutsPage::new(store.clone())));
         let colour = store.clone().with_color(crate::gfx::ColorMode::Color32);
         errors.extend(fit(&t, screen, &colour, reading::HighlightsPage::new(colour.clone())));
+        errors.extend(fit(&t, screen, &store, reading::ReadAlongPage(store.clone())));
         errors.extend(fit(&t, screen, &store, display::DisplayPage::new(env.clone())));
         errors.extend(fit(&t, screen, &store, interface::InterfacePage::new(env.clone())));
         errors.extend(fit(&t, screen, &store, library::LibraryPage::new(env.clone())));

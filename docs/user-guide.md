@@ -805,8 +805,9 @@ available), **Help** and **Advanced**.
 *night* finds Dark mode. Tap a result to open its page with the row marked, and
 tap Back to return to the results.
 
-Two pages are worth a note:
-
+- **Reading → Read along → Narration mark** chooses a margin bar (the default),
+  an underline, or no mark. The margin bar stays outside the text and is hidden
+  if the margin is too narrow. This setting does not start narration.
 - **Display** has orientation, full page refresh, [Sleep screen](#sleep-screen)
   and **Interface**. Interface has the interface font, the
   [Top Drawer](#top-drawer) tiles and **Dark mode**. Text sheets never flash in

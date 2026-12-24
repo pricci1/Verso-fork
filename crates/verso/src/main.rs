@@ -192,6 +192,10 @@ fn parse_args() -> Result<Options> {
                 opts.script.push(ScriptStep::Swipe(Point::new(v[0], v[1]), Point::new(v[2], v[3])));
             }
             "--settle" => opts.script.push(ScriptStep::Settle),
+            #[cfg(all(feature = "desktop", debug_assertions))]
+            "--fixed-narration-clip" => opts.script.push(ScriptStep::FixedNarrationClip(
+                args.next().context("--fixed-narration-clip needs a zero-based clip index")?.parse()?,
+            )),
             "--sleep" => opts.script.push(ScriptStep::Sleep),
             other => bail!("unknown argument {other:?} (see the top of main.rs)"),
         }
@@ -602,6 +606,8 @@ fn run() -> Result<i32> {
             match platform.next_event(timeout)? {
                 None => break,
                 Some(Event::Background) => app.on_background(),
+                #[cfg(all(feature = "desktop", debug_assertions))]
+                Some(Event::FixedNarrationClip(i)) => app.fixed_narration_clip(i),
                 Some(Event::TextInput { input, repeat }) => {
                     if !app.on_text_input(&input) {
                         platform.unhandled_text_input(&input, repeat);

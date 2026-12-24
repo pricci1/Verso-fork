@@ -71,6 +71,7 @@ pub enum PageId {
     PageLayout,
     TapZones,
     Highlights,
+    ReadAlong,
     TextFiles,
     Interface,
     InterfaceFont,
@@ -90,7 +91,7 @@ impl PageId {
     ];
 
     /// The categories, then the deeper pages.
-    pub const ALL: [PageId; 23] = [
+    pub const ALL: [PageId; 24] = [
         Self::Reading,
         Self::Display,
         Self::Library,
@@ -111,6 +112,7 @@ impl PageId {
         Self::PageLayout,
         Self::TapZones,
         Self::Highlights,
+        Self::ReadAlong,
         Self::TextFiles,
         Self::Interface,
         Self::InterfaceFont,
@@ -138,6 +140,7 @@ impl PageId {
             Self::PageLayout => "Page layout",
             Self::TapZones => "Tap zones",
             Self::Highlights => "Highlights",
+            Self::ReadAlong => "Read along",
             Self::TextFiles => "Text files",
             Self::Interface => "Interface",
             Self::InterfaceFont => "Interface font",
@@ -157,7 +160,7 @@ impl PageId {
     /// Its picture on the list (and in search results).
     pub fn icon(self) -> Icon {
         match self {
-            Self::Reading | Self::KeyboardLayouts | Self::TapZones => Icon::BookOpen,
+            Self::Reading | Self::KeyboardLayouts | Self::TapZones | Self::ReadAlong => Icon::BookOpen,
             Self::Text | Self::InterfaceFont => Icon::TextSize,
             Self::PageLayout => Icon::Layout,
             Self::Display => Icon::Sun,
@@ -183,9 +186,12 @@ impl PageId {
             Self::DarkMode | Self::TopDrawer | Self::InterfaceFont => Some(Self::Interface),
             Self::Translate => Some(Self::Lookup),
             Self::LibraryFolders | Self::Home | Self::ProgressBars | Self::TextFiles => Some(Self::Library),
-            Self::KeyboardLayouts | Self::Text | Self::PageLayout | Self::TapZones | Self::Highlights => {
-                Some(Self::Reading)
-            }
+            Self::KeyboardLayouts
+            | Self::Text
+            | Self::PageLayout
+            | Self::TapZones
+            | Self::Highlights
+            | Self::ReadAlong => Some(Self::Reading),
             _ => None,
         }
     }
@@ -246,6 +252,7 @@ impl PageId {
             ],
             Self::TapZones => &["touch", "turn pages", "left-handed", "halves", "bookmark"],
             Self::Highlights => &["underline", "strikethrough"],
+            Self::ReadAlong => &["narration", "media overlay"],
             Self::TextFiles => &["txt", "plain text", "readme"],
             Self::Interface => &["appearance"],
             Self::InterfaceFont => &["typeface", "ui", "menus", "inter"],
@@ -276,6 +283,7 @@ impl PageId {
             Self::PageLayout => "page-layout",
             Self::TapZones => "tap-zones",
             Self::Highlights => "highlights",
+            Self::ReadAlong => "read-along",
             Self::TextFiles => "text-files",
             Self::Interface => "interface",
             Self::InterfaceFont => "interface-font",
@@ -308,6 +316,7 @@ impl PageId {
             Self::PageLayout => page_layout::summary(&s),
             Self::TapZones => reading::tap_zones_summary(&s),
             Self::Highlights => reading::highlights_summary(&s, reading::colour_screen(store)),
+            Self::ReadAlong => s.narration_mark.name().into(),
             Self::TextFiles => text_files::summary(&s),
             Self::Interface => interface::summary(&s),
             Self::InterfaceFont => interface::font_summary(&s),
@@ -352,6 +361,7 @@ impl PageId {
             Self::PageLayout => Box::new(page_layout::PageLayoutScreen::new(t, screen, store)),
             Self::TapZones => page!(reading::TapZonesPage::new(screen, store)),
             Self::Highlights => page!(reading::HighlightsPage::new(store)),
+            Self::ReadAlong => page!(reading::ReadAlongPage(store)),
             Self::TextFiles => page!(text_files::TextFilesPage::new(t, screen, store)),
             Self::Interface => page!(interface::InterfacePage::new(env.clone())),
             Self::InterfaceFont => Box::new(interface::InterfaceFontScreen::new(t, screen, env.clone())),
@@ -380,6 +390,7 @@ impl PageId {
             Self::KeyboardLayouts => reading::KeyboardLayoutsPage::new(store).sections(),
             Self::TapZones => reading::TapZonesPage::new(screen, store).sections(),
             Self::Highlights => reading::HighlightsPage::new(store).sections(),
+            Self::ReadAlong => reading::ReadAlongPage(store).sections(),
             Self::TextFiles => text_files::TextFilesPage::new(t, screen, store).sections(),
             Self::Interface => interface::InterfacePage::new(env.clone()).sections(),
             Self::LibraryFolders | Self::TopDrawer | Self::Text | Self::PageLayout | Self::InterfaceFont => Vec::new(),

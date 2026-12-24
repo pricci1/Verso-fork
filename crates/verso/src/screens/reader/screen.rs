@@ -165,6 +165,15 @@ impl Screen for Reader {
             let line = t.mm(0.2).max(1);
             let line = if cx.canvas.mode() == crate::gfx::ColorMode::Color32 { line * 3 / 2 } else { line };
             crate::document::thread::Paint::draw(&page.painted, cx.canvas, line);
+            if self.narration.page == Some((page.generation, page.number))
+                && page.generation == self.cache.generation
+                && !self.laying_out
+                && !self.trying
+            {
+                for &rect in &self.narration.marks {
+                    cx.canvas.fill_rect(rect, INK);
+                }
+            }
         }
         if matching_page && let Some((_, rects)) = &self.highlight {
             for rect in rects {
@@ -309,7 +318,8 @@ impl Screen for Reader {
         }
     }
     fn busy(&self) -> bool {
-        self.annotations.resolving
+        self.narration_busy()
+            || self.annotations.resolving
             || self.koreader.busy()
             || self.language.busy()
             || self.annotations.paint_pending
@@ -355,6 +365,7 @@ impl Screen for Reader {
         if let Overlay::Lookup(lookup) = &mut self.overlay { lookup.on_idle(text) } else { false }
     }
     fn on_tick(&mut self, cx: &mut EventCx) -> Action {
+        self.update_narration(cx);
         let typography = self.settings.typography.clone();
         if let Overlay::Text(s) = &mut self.overlay
             && s.on_tick(cx.now, &mut self.settings.typography)
@@ -419,6 +430,13 @@ impl Screen for Reader {
             self.sync_settings(&saved);
             cx.redraw();
         }
+        self.update_narration(cx);
+    }
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    fn fixed_narration_clip(&mut self, index: usize, cx: &mut EventCx) {
+        self.narration.clip = Some(index);
+        self.reset_narration_page(cx);
+        self.update_narration(cx);
     }
     fn on_background(&mut self, cx: &mut EventCx) {
         if self.store.settings_saves() != self.settings_seen {
@@ -441,6 +459,7 @@ impl Screen for Reader {
             self.koreader_checked(result);
         }
         self.receive_overlays(cx);
+        self.update_narration(cx);
         self.receive_language();
         let had_error = self.save_error.is_some();
         for result in self.persistence.drain() {

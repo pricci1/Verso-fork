@@ -204,6 +204,18 @@ int verso_cre_position(VersoCreDoc *doc, char *buf, int len);
 /* Looks up an EPUB fragment ID in a zero-based spine slot, without layout.
  * Returns the full XPointer length, or -1 if the fragment doesn't resolve. */
 int verso_cre_fragment_position(VersoCreDoc *doc, unsigned spine_index, const char *fragment, char *buf, int len);
+int verso_cre_normalize_position(VersoCreDoc *doc, const char *position, char *buf, int len);
+/* Keep soft hyphens. NULL end requests the text of an exact, eligible EPUB anchor. */
+int verso_cre_range_text(VersoCreDoc *doc, const char *start, const char *end, char *buf, int len);
+int verso_cre_next_visible_char(VersoCreDoc *doc, const char *position, char *buf, int len);
+/* DOM order (-1, 0, 1); -2 for an invalid pointer. */
+int verso_cre_compare_positions(VersoCreDoc *doc, const char *left, const char *right);
+/* Page queries return -1 in partial layout. Positions and pages are not moved. */
+int verso_cre_position_page(VersoCreDoc *doc, const char *position);
+int verso_cre_page_start(VersoCreDoc *doc, int page, char *buf, int len);
+/* Returns the required number of rectangle/line pairs, or -1. */
+int verso_cre_passage_rects(VersoCreDoc *doc, int page, const char *start, const char *end,
+                            VersoCreRect *rects, VersoCreLine *lines, int capacity);
 /* Snapshot of the current page's metadata in a single getBookmark() + single
  * page-range scan: page number, position XPointer, progress, text offset,
  * image presence, internal link rectangles and image rectangles (cached for

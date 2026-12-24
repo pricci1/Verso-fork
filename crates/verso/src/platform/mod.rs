@@ -269,6 +269,8 @@ pub struct Touch {
 #[allow(dead_code)] // System events are produced by the Kindle backend.
 pub enum Event {
     Touch(Touch),
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    FixedNarrationClip(usize),
     TextInput {
         input: TextInput,
         repeat: bool,
@@ -542,6 +544,8 @@ impl std::fmt::Display for FrameCheck {
 #[cfg_attr(feature = "kindle", allow(dead_code))] // screenshots are simulator-only
 pub enum ScriptStep {
     Text(TextInput),
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    FixedNarrationClip(usize),
     /// A page-turn button press.
     Key(KeyAction),
     Tap(Point),
