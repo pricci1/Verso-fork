@@ -237,6 +237,7 @@ impl Reader {
             return None;
         }
         let settled = matches!(self.overlay, Overlay::None)
+            && !self.covered
             && self.selection.selected.is_none()
             && !self.selection.extending
             && !self.pending_turn

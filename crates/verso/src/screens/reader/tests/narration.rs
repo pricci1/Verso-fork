@@ -288,14 +288,30 @@ fn follow_waits_for_an_open_menu_and_a_relayout_finds_the_passage_again() {
     assert_eq!(book.asked(), [Asked::Page(4)]);
     book.arrive(4);
 
+    // Nor under the Top Drawer or a prompt, which the app draws itself.
+    book.r.set_covered(true);
+    book.play(State::Playing, Some(2), 0);
+    book.asked();
+    book.passage(7, &[]);
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(4)]);
+    book.reply(ReadAlongResult::PassageRects(Some(vec![])));
+    assert_eq!(book.asked(), [], "turned while covered");
+    book.r.set_covered(false);
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(7)]);
+    book.rects(100);
+    assert_eq!(book.asked(), [Asked::Page(7)]);
+    book.arrive(7);
+
     // Paused, so no new clip will ask: the new layout has to.
-    book.play(State::Paused, Some(1), 0);
+    book.play(State::Paused, Some(2), 0);
     book.asked();
     book.r.cache.reset(2);
-    book.r.shown = Some(test_page(2, 4));
+    book.r.shown = Some(test_page(2, 7));
     book.report();
     assert!(book.marks().is_empty());
-    assert_eq!(book.asked(), [Asked::Passage(1)]);
+    assert_eq!(book.asked(), [Asked::Passage(2)]);
     book.passage(6, &[]);
     book.report();
     assert_eq!(book.asked(), [Asked::Rects(6)]);

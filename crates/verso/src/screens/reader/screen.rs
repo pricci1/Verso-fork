@@ -525,6 +525,10 @@ impl Screen for Reader {
         self.track_reading(Moment::now());
     }
     fn set_covered(&mut self, covered: bool) {
+        // A Follow turn may have waited for this.
+        if self.covered && !covered && self.narration.book.session.is_some() {
+            self.worker.waker().wake();
+        }
         self.covered = covered;
         if covered {
             self.stats.pause(Moment::now());
