@@ -37,7 +37,14 @@ pub(super) fn fragment_checks(engine: &CreEngine, layout: &Layout) {
         <p><span id="repeat1">same</span> <span id="repeat2">same</span></p>
         <p><span id="empty"></span><span id="space">&#160;</span><span id="hidden" style="display:none">same</span><span id="invisible" style="visibility:hidden">same</span><span id="repeat3">same</span></p>
         <p><span id="image"><img src="missing.png" alt="same" /></span><span id="repeat4">same</span></p>
-        <p id="duplicate">same</p><p id="duplicate">same</p><div id="container"><p>same</p></div>
+        <p id="duplicate">same</p><p id="duplicate">same</p>
+        <p id="before-container">Keep this.</p><div id="container"><p>same</p></div>
+        <p id="empty-hidden">Read <span style="display:none"/>this.</p>
+        <p id="inline-icon">Read <img src="missing.png" alt="icon"/>this.</p>
+        <p id="hard-break">Read<br/>this.</p><p id="after-break">After.</p>
+        <p id="hidden-text">Read <span style="display:none">skip </span>this.</p>
+        <p id="block-icon"><img style="display:block" src="missing.png" alt="icon"/>Read this.</p>
+        <p id="splitting-icon">Read <img style="display:block" src="missing.png" alt="icon"/>this.</p>
         <p><span id="outer">one <span id="inner">two</span></span></p>
         <p id="long">{}</p>"#,
         "a".repeat(4097)
@@ -63,6 +70,33 @@ pub(super) fn fragment_checks(engine: &CreEngine, layout: &Layout) {
     let mut other_path = self::clip(0, "missing");
     other_path.text_path = "other.xhtml".into();
     assert!(resolve("soft", &[other_path, self::clip(0, "one")]).is_some(), "stop at path change");
+
+    let anchor = |id| doc.fragment_position(0, id).unwrap();
+    assert!(doc.next_visible_char(&anchor("container")).is_some());
+    let broken_line = TextRange {
+        start: doc.next_visible_char(&anchor("hard-break")).unwrap(),
+        end: doc.next_visible_char(&anchor("after-break")).unwrap(),
+    };
+    assert_eq!(doc.range_text(&broken_line).as_deref(), Some("Read\nthis."));
+    assert_eq!(doc.target_text(&anchor("hard-break")).as_deref(), Some("Readthis."));
+    let cases = [
+        ("before-container", vec![self::clip(0, "container")], Some("Keep this.")),
+        ("empty-hidden", vec![], Some("Read this.")),
+        ("inline-icon", vec![], Some("Read this.")),
+        ("hard-break", vec![], None),
+        ("hidden-text", vec![], None),
+        ("block-icon", vec![], Some("Read this.")),
+        ("splitting-icon", vec![], None),
+    ];
+    let mismatches: Vec<_> = cases
+        .into_iter()
+        .filter_map(|(id, next, expected)| {
+            let actual = resolve(id, &next).and_then(|range| doc.range_text(&range));
+            eprintln!("resolver {id}: {actual:?}");
+            (actual.as_deref() != expected).then_some((id, actual, expected))
+        })
+        .collect();
+    assert!(mismatches.is_empty(), "unexpected resolved text: {mismatches:?}");
 }
 
 fn clip(spine_index: usize, text_fragment: &str) -> crate::readalong::overlays::Clip {

@@ -57,7 +57,7 @@ pub fn resolve(doc: &CreDocument, clip: &Clip, following: &[Clip]) -> Option<Tex
         .find(|c| c.text_fragment != clip.text_fragment);
     let boundary = if let Some(next) = next {
         let next = anchor(doc, next)?;
-        if doc.compare_positions(&target, &next)? != Less || doc.target_text(&next)?.trim().is_empty() {
+        if doc.compare_positions(&target, &next)? != Less {
             return None;
         }
         let boundary = doc.next_visible_char(&next)?;

@@ -1740,10 +1740,12 @@ int verso_cre_compare_positions(VersoCreDoc *doc, const char *left, const char *
 // A container with nested blocks is not a single narrated passage.
 static bool readalong_target(ldomNode *root, ldomNode *node) {
     if (node->isText()) return true;
+    // An image or hidden descendant is left to the exact text match.
+    if (node->isImage() || !readalong_visible(node)) return node != root;
+    if (node->getNodeId() == el_ruby) return false;
     auto style = node->getStyle();
-    if (node->isImage() || node->getNodeId() == el_br || node->getNodeId() == el_ruby
-            || !readalong_visible(node)
-            || (node != root && !style.isNull() && style->display != css_d_inline)) return false;
+    // Boxing nodes are crengine's own wrappers, such as the one around text beside a block image.
+    if (node != root && !node->isBoxingNode() && !style.isNull() && style->display != css_d_inline) return false;
     for (unsigned i = 0; i < node->getChildCount(); ++i)
         if (!readalong_target(root, node->getChildNode(i))) return false;
     return true;
