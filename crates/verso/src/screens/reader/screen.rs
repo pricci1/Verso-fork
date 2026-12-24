@@ -203,6 +203,7 @@ impl Screen for Reader {
             bar.place_folded(geometry.bottom_bar);
             bar.draw(cx, &self.search);
         }
+        self.close_covered_bar();
         if !self.selection.extending
             && let Some(state) = self.narration.book.bar
             && self.shown.is_some()

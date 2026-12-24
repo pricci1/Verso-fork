@@ -535,12 +535,18 @@ impl Reader {
         }
     }
 
+    /// Another sheet or the search bar takes the narration bar's place. Also
+    /// checked as a frame is drawn, so the first one under a sheet is right.
+    pub(super) fn close_covered_bar(&mut self) -> bool {
+        let covered = !matches!(self.overlay, Overlay::None) || self.search_bar.is_some();
+        covered && self.narration.book.bar.take().is_some()
+    }
+
     /// Closes the bar under another sheet or bar, and redraws it when what it
     /// shows changes: the time once a second while expanded, and folded only
     /// the state, speed and chapter.
     fn tend_bar(&mut self, cx: &mut EventCx) {
-        if self.narration.book.bar.is_some() && (!matches!(self.overlay, Overlay::None) || self.search_bar.is_some()) {
-            self.narration.book.bar = None;
+        if self.close_covered_bar() {
             cx.redraw();
         }
         let Some(bar) = self.narration.book.bar else {

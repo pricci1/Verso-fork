@@ -301,6 +301,14 @@ fn follow_waits_for_an_open_menu_and_a_relayout_finds_the_passage_again() {
     assert_eq!(book.asked(), [Asked::Rects(6)]);
 }
 
+fn frame(r: &mut Reader, theme: &Theme) -> Vec<u8> {
+    use crate::gfx::{Canvas, IconRenderer, TextRenderer};
+    let (mut canvas, mut text, mut icons) = (Canvas::new(600, 800), TextRenderer::new(), IconRenderer::default());
+    let mut hints = vec![];
+    r.draw(&mut DrawCx::new(&mut canvas, &mut text, &mut icons, theme, &mut hints));
+    canvas.gray_data().to_vec()
+}
+
 fn selected() -> crate::document::Selection {
     crate::document::Selection {
         range: TextRange { start: Position("word".into()), end: Position("end".into()) },
@@ -333,8 +341,14 @@ fn the_menu_opens_the_bar_and_only_sleep_and_close_end_playback_with_it() {
     // A sheet over the bar closes it; narration goes on.
     book.play(State::Playing, Some(2), 0);
     book.sent.clear();
+    // With More open the bar is taller than the menu's panel.
+    book.event(|r, cx| r.on_narration_bar(crate::screens::reader::narration_bar::BarEvent::More, cx));
     book.event(|r, cx| r.menu(cx));
+    // The first frame under the sheet is already without the bar, so the
+    // panel refreshes once.
+    let first = frame(&mut book.r, &book.theme);
     book.report();
+    assert!(frame(&mut book.r, &book.theme) == first, "the bar showed under the menu");
     assert!(book.r.narration.book.bar.is_none());
     assert!(book.sent.iter().all(|r| matches!(r, Request::Watch(_) | Request::Crossings { .. })), "{:?}", book.sent);
 
