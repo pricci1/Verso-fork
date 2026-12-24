@@ -81,11 +81,16 @@ pub enum Icon {
     /// Pin / unpin a book in Home's Recent books row (Lucide `pin` / `pin-off`).
     Pin,
     PinOff,
+    /// Read along in the Reader Menu (Lucide `headphones`).
+    Headphones,
+    /// The narration bar's state, folded (Lucide `play` and `pause`).
+    Play,
+    Pause,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 56] = [
+    pub const ALL: [Icon; 59] = [
         Icon::ArrowLeft,
         Icon::ChevronLeft,
         Icon::ChevronRight,
@@ -142,6 +147,9 @@ impl Icon {
         Icon::Layout,
         Icon::Pin,
         Icon::PinOff,
+        Icon::Headphones,
+        Icon::Play,
+        Icon::Pause,
     ];
 
     fn svg(self) -> &'static str {
@@ -202,6 +210,9 @@ impl Icon {
             Icon::Layout => include_str!("../../../../assets/icons/layout.svg"),
             Icon::Pin => include_str!("../../../../assets/icons/pin.svg"),
             Icon::PinOff => include_str!("../../../../assets/icons/pin-off.svg"),
+            Icon::Headphones => include_str!("../../../../assets/icons/headphones.svg"),
+            Icon::Play => include_str!("../../../../assets/icons/play.svg"),
+            Icon::Pause => include_str!("../../../../assets/icons/pause.svg"),
         }
     }
 }

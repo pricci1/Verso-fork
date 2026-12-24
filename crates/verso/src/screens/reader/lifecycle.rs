@@ -48,6 +48,7 @@ impl Reader {
             && !self.selection.extending
             && self.extension.is_none()
             && self.search_bar.is_none()
+            && self.narration.book.bar.is_none()
             && !self.koreader_card_visible();
         match &self.shown {
             Some(page) if bare => {

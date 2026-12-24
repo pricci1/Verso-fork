@@ -301,6 +301,7 @@ impl Reader {
             && !self.selection.extending
             && self.selection.selected.is_none()
             && self.search_bar.is_none()
+            && self.narration.book.bar.is_none()
             && !self.laying_out
             && self.layout_at.is_none()
             && self.back.as_ref().is_some_and(|o| {

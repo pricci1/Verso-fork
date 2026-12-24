@@ -4,7 +4,6 @@
 //! active, and wakes the UI only when something shown changes. Dropping the
 //! `Session` stops narration and removes the files; `join_all` waits for that
 //! before the app exits.
-#![allow(dead_code)] // The reader sends requests in the next commit.
 
 use super::coordinator::{Coordinator, Files, State, Status};
 use super::extract::Extractor;
@@ -41,6 +40,7 @@ pub enum Request {
     /// The time is on screen: report each new second.
     Watch(bool),
     /// Polls now: the script clock has moved.
+    #[cfg_attr(not(all(feature = "desktop", debug_assertions)), allow(dead_code))]
     Poll,
 }
 
@@ -80,6 +80,7 @@ impl Session {
         let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
         threads.retain(|t| !t.is_finished());
         threads.push(thread);
+        log::info!("read-along: playback thread started");
         Ok(Self { requests, updates, sent: Cell::new(0), latest: RefCell::new(idle) })
     }
 
@@ -141,6 +142,8 @@ fn run(
     // The coordinator holds the files while it lives.
     let mut files = Some(files);
     let mut coordinator: Option<Coordinator> = None;
+    // A failure that ended narration stays until the book is reopened.
+    let mut failed: Option<Status> = None;
     let mut crossings: (usize, Vec<f64>) = (usize::MAX, Vec::new());
     let mut watch = false;
     let mut sent = idle(&overlays);
@@ -163,6 +166,7 @@ fn run(
             match request {
                 Request::Start(index) => {
                     if coordinator.is_none()
+                        && failed.is_none()
                         && let Some(files) = files.take()
                     {
                         coordinator = Some(Coordinator::new(overlays.clone(), player(), files));
@@ -179,6 +183,7 @@ fn run(
                 Request::Stop => coordinator.iter_mut().for_each(Coordinator::stop),
                 Request::Release => {
                     if let Some(c) = coordinator.take() {
+                        failed = Some(c.status()).filter(|s| s.state == State::Error);
                         files = Some(c.close());
                     }
                 }
@@ -190,7 +195,11 @@ fn run(
         if let Some(c) = &mut coordinator {
             c.poll();
         }
-        let status = coordinator.as_ref().map_or_else(|| idle(&overlays).status, Coordinator::status);
+        let status = coordinator
+            .as_ref()
+            .map(Coordinator::status)
+            .or_else(|| failed.clone())
+            .unwrap_or_else(|| idle(&overlays).status);
         let crossed = status
             .clip
             .filter(|&clip| overlays.timeline.passage(clip) == crossings.0)

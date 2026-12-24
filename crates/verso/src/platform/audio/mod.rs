@@ -1,7 +1,6 @@
 //! The audio player behind Read along; `readalong::worker` is its only caller.
 //! `open` picks the player: a scripted one in the headless simulator, so
 //! captures and tests are repeatable. The Kindle has none yet.
-#![allow(dead_code)] // The reader starts playback in the next commit.
 
 use anyhow::Result;
 use std::path::Path;

@@ -872,6 +872,17 @@ impl App {
         self.finish_dark_wait_if_ready();
     }
 
+    /// The headless script's `--play`.
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    pub fn play_audio(&mut self, played: Duration) {
+        use crate::platform::audio::scripted;
+        scripted::advance(&scripted::clock(), played.as_secs_f64());
+        self.with_screen(|screen, cx| {
+            screen.audio_played(cx);
+            Action::None
+        });
+    }
+
     /// True once after a frame that showed a page turn.
     pub fn take_page_turn(&mut self) -> bool {
         self.stack.last_mut().is_some_and(|s| s.take_page_turn())

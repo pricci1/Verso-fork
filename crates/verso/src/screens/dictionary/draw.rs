@@ -325,7 +325,7 @@ impl Lookup {
             if let Some(picker) = &self.style_picker {
                 picker.draw(cx);
             } else {
-                for b in &self.actions {
+                for b in self.actions.iter().chain(&self.read_from_here) {
                     b.draw(cx);
                 }
             }

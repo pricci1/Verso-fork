@@ -196,11 +196,16 @@ impl Lookup {
             // One row, or two in a side panel too narrow for "Highlight".
             let gap = t.mm(if landscape { 1.2 } else { 1.7 });
             let cols = if (c.w - 3 * gap) / 4 < t.mm(17.0) { 2 } else { 4 };
-            let (h, rows) = (t.mm(8.8), 4 / cols);
+            let h = t.mm(8.8);
+            let above = i32::from(self.read_from_here.is_some());
+            let rows = above + 4 / cols;
             let strip = Rect::new(c.x, bottom - rows * h - (rows - 1) * gap, c.w, rows * h + (rows - 1) * gap);
             let w = (strip.w - (cols - 1) * gap) / cols;
+            if let Some(b) = &mut self.read_from_here {
+                b.place(Rect { h, ..strip }, t);
+            }
             for (i, b) in self.actions.iter_mut().enumerate() {
-                let (col, row) = (i as i32 % cols, i as i32 / cols);
+                let (col, row) = (i as i32 % cols, above + i as i32 / cols);
                 b.place(Rect::new(strip.x + col * (w + gap), strip.y + row * (h + gap), w, h), t);
             }
             if let Some(picker) = &mut self.style_picker {
@@ -245,7 +250,7 @@ impl Lookup {
         self.download.enabled = self.download_shown();
         self.manage.enabled = self.manage_shown();
         let actions = self.actions_shown();
-        self.actions.iter_mut().for_each(|b| b.enabled = actions);
+        self.actions.iter_mut().chain(&mut self.read_from_here).for_each(|b| b.enabled = actions);
         if let Some((_, chooser)) = &mut self.chooser {
             let area = Rect::new(c.x, top, c.w, frame.bottom() - t.mm(2.4) - top);
             chooser.place(area, t);

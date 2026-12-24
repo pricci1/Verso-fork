@@ -7,14 +7,12 @@ use super::*;
 
 impl Reader {
     pub(super) fn menu(&mut self, cx: &EventCx) {
-        self.overlay = Overlay::Menu(Box::new(ReaderMenu::new(
-            cx.theme,
-            self.screen,
-            &self.metadata.title,
-            self.target,
-            self.pages,
-            self.kind(),
-        )));
+        let mut menu =
+            ReaderMenu::new(cx.theme, self.screen, &self.metadata.title, self.target, self.pages, self.kind());
+        if self.narration.book.overlays.is_some() {
+            menu = menu.with_read_along();
+        }
+        self.overlay = Overlay::Menu(Box::new(menu));
     }
     /// A book of text, a PDF or a comic (a PDF opened from a comic file).
     pub(super) fn kind(&self) -> BookKind {

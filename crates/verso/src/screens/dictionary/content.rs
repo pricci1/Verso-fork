@@ -140,6 +140,8 @@ pub enum LookupEvent {
     /// Search the book for the submitted query.
     Search(String),
     Extend,
+    /// Narrate from the looked-up word, in a narrated book.
+    ReadFromHere,
     /// Open dictionary management at this lookup's set, or at the list of
     /// sets while the worker hasn't yet said which set the lookup resolves to.
     Manage(Option<String>),

@@ -72,6 +72,8 @@ impl Headless {
             t += Duration::from_secs(1);
             match step {
                 ScriptStep::Text(input) => events.push_back(Some(Event::TextInput { input, repeat: false })),
+                #[cfg(debug_assertions)]
+                ScriptStep::Play(played) => events.push_back(Some(Event::Play(played))),
                 ScriptStep::Key(action) => events.push_back(Some(Event::Key { action, button: true })),
                 ScriptStep::Tap(p) => {
                     touch(&mut events, TouchPhase::Down, p, t);

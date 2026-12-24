@@ -152,6 +152,8 @@ pub struct Lookup {
     manage: Button,
     /// Highlight, Note, Search, Extend.
     actions: [Button; 4],
+    /// Read from here, a row above the others, for a narrated book.
+    read_from_here: Option<Button>,
     /// In the action strip's place after a long-press on Highlight.
     style_picker: Option<StylePicker>,
     returning: bool,
@@ -263,6 +265,7 @@ impl Lookup {
             search: Button::new("Look up", ButtonKind::Primary),
             manage: Button::new("Manage dictionaries", ButtonKind::Secondary),
             actions: [action("Highlight"), action("Note"), action("Search"), action("Extend")],
+            read_from_here: None,
             style_picker: None,
             returning: false,
             catalog: Vec::new(),
@@ -309,6 +312,15 @@ impl Lookup {
         self.forms_offer = module;
         self.place(t);
         self
+    }
+    pub fn with_read_from_here(mut self, t: &Theme) -> Self {
+        self.read_from_here = Some(Button::new("Read from here", ButtonKind::Secondary));
+        self.place(t);
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn read_from_here_rect(&self) -> Option<Rect> {
+        self.read_from_here.as_ref().map(Button::rect)
     }
     /// The card's rectangle on screen. Touches outside it belong to the book
     /// page (a selection handle) or close the card.

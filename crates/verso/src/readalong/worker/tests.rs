@@ -70,3 +70,28 @@ fn plays_the_fixture_across_its_two_files_and_leaves_none_behind() {
     join_all();
     assert_eq!(files(), 0, "dropping the session removes the file");
 }
+
+#[test]
+fn sleep_does_not_revive_narration_that_an_error_ended() {
+    let book = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chapter-transition.epub");
+    let overlays = Arc::new(overlays::load(&book).unwrap().unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    // The audio can't be extracted while the book is gone.
+    let (moved, cache) = (dir.path().join("book.epub"), dir.path().join("readalong"));
+    let files = moved.clone();
+    let session = Session::with(
+        overlays,
+        Waker::new(|| {}),
+        || Box::new(Scripted::new(Default::default())),
+        move || Box::new(Extractor::new(files, cache)),
+    )
+    .unwrap();
+    session.send(Request::Start(0));
+    wait(&session, "the failure", |u| u.status.state == State::Error);
+    // Back again, so a revived player would get as far as loading it.
+    std::fs::copy(book, moved).unwrap();
+    session.send(Request::Release);
+    session.send(Request::Start(0));
+    let update = wait(&session, "a start after sleep", |_| true);
+    assert_eq!((update.status.state, update.status.errors), (State::Error, 1));
+}

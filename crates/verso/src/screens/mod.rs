@@ -163,6 +163,10 @@ pub trait Screen {
     /// The screen pushed over this one closed; this one is on top again.
     fn on_return(&mut self, _cx: &mut EventCx) {}
 
+    /// The headless script let narration play on.
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    fn audio_played(&mut self, _cx: &mut EventCx) {}
+
     /// Whether the app shows something over this screen: the Top Drawer, a
     /// prompt or notice, or a screen pushed on top. Set before each
     /// `after_present` and when a screen is pushed, so the reader's timer

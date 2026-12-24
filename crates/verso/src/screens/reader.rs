@@ -3,7 +3,8 @@
 //! Children: `replies` (engine replies and requests), `paging` (turns, jumps,
 //! links), `gesture` (touches), `screen` (`impl Screen`, `draw`), `marks`
 //! (highlights, notes, bookmarks), `menu_sync` (menu and text sheets), `lookup`,
-//! `search`, `koreader` and `lifecycle`; `rg -n '^//!'` lists the rest.
+//! `search`, `koreader`, `readalong`, `narration_bar` and `lifecycle`;
+//! `rg -n '^//!'` lists the rest.
 mod annotations;
 mod bars;
 mod book_language;
@@ -17,6 +18,7 @@ mod lifecycle;
 mod lookup;
 mod marks;
 mod menu_sync;
+mod narration_bar;
 mod paging;
 mod readalong;
 mod replies;

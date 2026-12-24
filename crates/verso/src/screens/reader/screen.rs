@@ -203,6 +203,15 @@ impl Screen for Reader {
             bar.place_folded(geometry.bottom_bar);
             bar.draw(cx, &self.search);
         }
+        if !self.selection.extending
+            && let Some(state) = self.narration.book.bar
+            && self.shown.is_some()
+        {
+            let font_px = self.settings.typography.font_px(t.dpi);
+            let geometry = self.settings.page_layout.geometry(self.screen.w, self.screen.h, t.dpi, font_px);
+            let view = self.narration_view();
+            self.narration.controls.draw(cx, &view, state, geometry.bottom_bar, self.screen);
+        }
         self.back_rect = Rect::default();
         if self.back_visible() {
             // Over the bottom margin, where the search bar sits.
@@ -427,6 +436,10 @@ impl Screen for Reader {
             cx.redraw();
         }
         self.update_narration(cx);
+    }
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    fn audio_played(&mut self, _cx: &mut EventCx) {
+        self.narration_request(crate::readalong::worker::Request::Poll);
     }
     fn on_background(&mut self, cx: &mut EventCx) {
         if self.store.settings_saves() != self.settings_seen {

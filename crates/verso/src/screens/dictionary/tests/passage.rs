@@ -95,6 +95,44 @@ fn long_text_is_sent_nowhere_unless_its_tab_was_chosen() {
 }
 
 #[test]
+fn a_narrated_books_eighth_cell_takes_a_second_row_where_cells_would_shrink() {
+    for (w, h, dpi, rows) in [(1272, 1696, 300, 2), (1696, 1272, 300, 1), (600, 800, 167, 2), (800, 600, 167, 2)] {
+        let t = Theme::for_dpi(dpi);
+        let screen = Rect::new(0, 0, w, h);
+        let selection = Rect::new(w / 4, h / 4, w / 2, t.mm(4.0));
+        let seven = SelectionActions::new(&t, screen, selection, "two words", false);
+        let mut bar = SelectionActions::new(&t, screen, selection, "two words", true);
+        let r = bar.rect();
+        assert!(r.x >= t.margin && r.right() <= w - t.margin, "{w}×{h}: {r:?}");
+        let cells: Vec<Rect> = [
+            SelectionAction::Highlight,
+            SelectionAction::Note,
+            SelectionAction::Search,
+            SelectionAction::Dictionary,
+            SelectionAction::Wikipedia,
+            SelectionAction::Translate,
+            SelectionAction::Extend,
+            SelectionAction::ReadFromHere,
+        ]
+        .map(|a| bar.cell(a))
+        .into();
+        for (i, cell) in cells.iter().enumerate() {
+            assert!(cell.w >= seven.cell(SelectionAction::Note).w, "{w}×{h}: cell {i} shrank");
+            assert!(cell.x >= r.x && cell.right() <= r.right() && cell.y >= r.y && cell.bottom() <= r.bottom());
+            assert!(cells[i + 1..].iter().all(|other| cell.intersect(other).is_none()), "{w}×{h}: cell {i}");
+        }
+        let mut tops: Vec<i32> = cells.iter().map(|c| c.y).collect();
+        tops.dedup();
+        assert_eq!(tops.len(), rows, "{w}×{h}");
+        let last = bar.cell(SelectionAction::ReadFromHere).center();
+        bar.on_gesture(&Gesture::Down(last));
+        assert_eq!(bar.on_gesture(&Gesture::Tap(last)), Some(SelectionAction::ReadFromHere));
+        let mut text = TextRenderer::new();
+        assert!(text.width("From here", t.caption.weight(Weight::SemiBold)) <= (cells[7].w - t.mm(1.0)) as f32);
+    }
+}
+
+#[test]
 fn the_passage_bar_floats_beside_the_selection_on_every_screen() {
     for (w, h, dpi) in [(1272, 1696, 300), (1696, 1272, 300), (600, 800, 167), (800, 600, 167)] {
         let t = Theme::for_dpi(dpi);
@@ -106,7 +144,7 @@ fn the_passage_bar_floats_beside_the_selection_on_every_screen() {
         let longest = "x".repeat(QUERY_LIMIT);
         let whole = Rect::new(t.mm(4.0), t.mm(8.0), w - t.mm(8.0), h - t.mm(12.0));
         for (selection, placement) in [(upper, "below"), (lower, "above"), (whole, "docked")] {
-            let mut bar = SelectionActions::new(&t, screen, selection, &longest);
+            let mut bar = SelectionActions::new(&t, screen, selection, &longest, false);
             let r = bar.rect();
             assert!(r.w <= t.mm(115.0) && r.w <= w - 2 * t.margin, "{w}×{h}");
             assert!(r.x >= t.margin && r.right() <= w - t.margin && r.y >= t.margin && r.bottom() <= h - t.margin);
@@ -192,7 +230,7 @@ fn the_passage_bar_floats_beside_the_selection_on_every_screen() {
             }
         }
         // One character more: too long for Wikipedia, so Wiki ignores taps.
-        let mut bar = SelectionActions::new(&t, screen, upper, &format!("{longest}x"));
+        let mut bar = SelectionActions::new(&t, screen, upper, &format!("{longest}x"), false);
         for (action, works) in [
             (SelectionAction::Dictionary, true),
             (SelectionAction::Wikipedia, false),
@@ -216,7 +254,7 @@ fn the_passage_bar_floats_beside_the_selection_on_every_screen() {
             }
         }
         // Drawn: the primary cell is ink, with its label in paper.
-        let mut bar = SelectionActions::new(&t, screen, upper, &longest);
+        let mut bar = SelectionActions::new(&t, screen, upper, &longest, false);
         let mut canvas = Canvas::new(w as u32, h as u32);
         canvas.fill(crate::ui::theme::PAPER);
         let (mut text, mut icons, mut hints) = (TextRenderer::new(), IconRenderer::default(), vec![]);

@@ -17,6 +17,10 @@ enum Asked {
     Passage(usize),
     Rects(usize),
     Page(usize),
+    /// The clip to start at from this page.
+    FindOnPage(usize),
+    /// The clip holding the selection that starts here.
+    FindSelected(Position),
 }
 
 struct Book {
@@ -104,6 +108,8 @@ impl Book {
                     match query {
                         ReadAlongQuery::Passage { clip, .. } => asked.push(Asked::Passage(clip)),
                         ReadAlongQuery::PassageRects { page, .. } => asked.push(Asked::Rects(page)),
+                        ReadAlongQuery::FindOnPage { page, .. } => asked.push(Asked::FindOnPage(page)),
+                        ReadAlongQuery::FindSelected { range, .. } => asked.push(Asked::FindSelected(range.start)),
                         _ => panic!("unexpected query"),
                     }
                 }
@@ -293,4 +299,83 @@ fn follow_waits_for_an_open_menu_and_a_relayout_finds_the_passage_again() {
     book.passage(6, &[]);
     book.report();
     assert_eq!(book.asked(), [Asked::Rects(6)]);
+}
+
+fn selected() -> crate::document::Selection {
+    crate::document::Selection {
+        range: TextRange { start: Position("word".into()), end: Position("end".into()) },
+        text: "two words".into(),
+        rects: vec![Rect::new(100, 100, 80, 20)],
+        start_page: 0,
+        start_visible: true,
+        end_visible: true,
+    }
+}
+
+#[test]
+fn the_menu_opens_the_bar_and_only_sleep_and_close_end_playback_with_it() {
+    let mut book = Book::new("narration-bar");
+    book.event(|r, cx| r.menu(cx));
+    let Overlay::Menu(menu) = &book.r.overlay else { panic!("no menu") };
+    let button = menu.read_along_rect().expect("a narrated book's menu").center();
+    tap_at(&mut book.r, &book.theme, button);
+    assert!(matches!(book.r.overlay, Overlay::None) && book.r.narration.book.bar.is_some());
+
+    // Play with nothing loaded starts from the page.
+    draw_reader(&mut book.r, &book.theme);
+    let [play, _, _] = book.r.narration.controls.buttons();
+    tap_at(&mut book.r, &book.theme, play.center());
+    assert_eq!(book.asked(), [Asked::FindOnPage(0)]);
+    book.reply(ReadAlongResult::Found(Some(2)));
+    book.report();
+    assert!(book.sent.iter().any(|r| matches!(r, Request::Start(2))), "{:?}", book.sent);
+
+    // A sheet over the bar closes it; narration goes on.
+    book.play(State::Playing, Some(2), 0);
+    book.sent.clear();
+    book.event(|r, cx| r.menu(cx));
+    book.report();
+    assert!(book.r.narration.book.bar.is_none());
+    assert!(book.sent.iter().all(|r| matches!(r, Request::Watch(_) | Request::Crossings { .. })), "{:?}", book.sent);
+
+    book.r.on_sleep();
+    book.report();
+    assert!(book.sent.iter().any(|r| matches!(r, Request::Release)));
+    book.r.close().unwrap();
+    book.requests.try_iter().for_each(drop);
+    assert_eq!(book.requests.try_recv().unwrap_err(), mpsc::TryRecvError::Disconnected);
+    remove_store("narration-bar");
+}
+
+#[test]
+fn read_from_here_is_offered_on_the_card_and_passage_bar_of_a_narrated_book() {
+    use crate::screens::dictionary::{SelectionAction, Tab};
+    let mut book = Book::new("narration-from-here");
+    let theme = Theme::for_dpi(150);
+    for card in [true, false] {
+        book.r.selection.selected = Some(selected());
+        book.event(|r, cx| if card { r.lookup("words", Tab::Dictionary, cx) } else { r.open_passage_actions(cx) });
+        let button = match &book.r.overlay {
+            Overlay::Lookup(lookup) => lookup.read_from_here_rect().expect("on the card"),
+            Overlay::SelectionActions(bar) => bar.cell(SelectionAction::ReadFromHere),
+            _ => panic!("nothing opened"),
+        };
+        tap_at(&mut book.r, &theme, button.center());
+        assert!(matches!(book.r.overlay, Overlay::None) && book.r.selection.selected.is_none());
+        assert_eq!(book.asked(), [Asked::FindSelected(Position("word".into()))]);
+        book.reply(ReadAlongResult::Found(Some(3)));
+        book.report();
+        assert!(matches!(book.sent.pop(), Some(Request::Start(3))), "{:?}", book.sent);
+    }
+
+    // Without narration neither the menu nor the card offers it.
+    book.r.narration.book.overlays = None;
+    book.event(|r, cx| r.menu(cx));
+    let Overlay::Menu(menu) = &book.r.overlay else { panic!("no menu") };
+    assert_eq!(menu.read_along_rect(), None);
+    book.r.selection.selected = Some(selected());
+    book.event(|r, cx| r.lookup("words", Tab::Dictionary, cx));
+    let Overlay::Lookup(lookup) = &book.r.overlay else { panic!("no card") };
+    assert_eq!(lookup.read_from_here_rect(), None);
+    remove_store("narration-from-here");
 }

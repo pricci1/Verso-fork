@@ -5,8 +5,9 @@
 //! start screen (`settings/<page>` opens a settings page over the list, as
 //! `settings/dark-mode`); `--tap x,y`, `--press x,y` (finger down, not lifted) and
 //! `--swipe x1,y1,x2,y2`, `--key next|prev` (a page-turn button),
-//! `--settle` (a second for background work) and `--sleep` (the power
-//! button; all repeatable, played in order) run first.
+//! `--settle` (a second for background work), `--play <seconds>` (debug
+//! builds: narration plays on) and `--sleep` (the power button; all
+//! repeatable, played in order) run first.
 //! `--device basic-167|basic-300|pw5|pw6|oasis3|colorsoft|scribe` picks the
 //! simulated Kindle, with or without a window (platform/sim_device.rs).
 //! `VERSO_WHATS_NEW_FROM=<version>` shows "What's new" since that version.
@@ -192,6 +193,11 @@ fn parse_args() -> Result<Options> {
                 opts.script.push(ScriptStep::Swipe(Point::new(v[0], v[1]), Point::new(v[2], v[3])));
             }
             "--settle" => opts.script.push(ScriptStep::Settle),
+            #[cfg(all(feature = "desktop", debug_assertions))]
+            "--play" => {
+                let seconds: f64 = args.next().context("--play needs a number of seconds")?.parse()?;
+                opts.script.push(ScriptStep::Play(Duration::try_from_secs_f64(seconds)?));
+            }
             "--sleep" => opts.script.push(ScriptStep::Sleep),
             other => bail!("unknown argument {other:?} (see the top of main.rs)"),
         }
@@ -603,6 +609,8 @@ fn run() -> Result<i32> {
             match platform.next_event(timeout)? {
                 None => break,
                 Some(Event::Background) => app.on_background(),
+                #[cfg(all(feature = "desktop", debug_assertions))]
+                Some(Event::Play(played)) => app.play_audio(played),
                 Some(Event::TextInput { input, repeat }) => {
                     if !app.on_text_input(&input) {
                         platform.unhandled_text_input(&input, repeat);

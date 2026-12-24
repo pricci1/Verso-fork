@@ -401,6 +401,13 @@ impl Screen for Books {
             reader.finish_batch(cx);
         }
     }
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    fn audio_played(&mut self, cx: &mut EventCx) {
+        if let Some(reader) = &mut self.reader {
+            reader.audio_played(cx);
+        }
+    }
+
     /// Page buttons turn an open book's pages; in the library they page the
     /// browsing grid or a details sheet as a swipe would.
     fn on_key(&mut self, key: crate::platform::KeyAction, cx: &mut EventCx) -> Action {

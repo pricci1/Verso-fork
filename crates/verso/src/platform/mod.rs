@@ -270,6 +270,9 @@ pub struct Touch {
 #[allow(dead_code)] // System events are produced by the Kindle backend.
 pub enum Event {
     Touch(Touch),
+    /// A script let narration play for this long.
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    Play(Duration),
     TextInput {
         input: TextInput,
         repeat: bool,
@@ -543,6 +546,9 @@ impl std::fmt::Display for FrameCheck {
 #[cfg_attr(feature = "kindle", allow(dead_code))] // screenshots are simulator-only
 pub enum ScriptStep {
     Text(TextInput),
+    /// Lets the headless simulator's player play on for this long.
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    Play(Duration),
     /// A page-turn button press.
     Key(KeyAction),
     Tap(Point),
