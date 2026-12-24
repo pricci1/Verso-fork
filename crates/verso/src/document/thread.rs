@@ -12,7 +12,8 @@
 //! and resolving the same records again only finds their new pages.
 //! Text previews (`Command::Layout` with `preview`) use crengine's partial
 //! layout where the book allows it; the next full layout ends it, and any other
-//! command for that layout gets that full layout first.
+//! command that needs the page layout gets that full layout first. DOM-only
+//! fragment lookup is independent of that layout.
 //!
 //! This file holds `Worker`, `Command`, `Reply` and the command loop;
 //! `pool.rs` the page buffer pool, `paint.rs` pages, highlight bands and
@@ -97,6 +98,14 @@ pub enum Command {
     },
     /// Where a tapped link leads; replies with `Reply::Link`.
     Link(LinkRequest),
+    /// DOM-only lookup; unlike page geometry this also works during preview.
+    #[allow(dead_code)] // The read-along resolver will send this in Phase 2.
+    FragmentPosition {
+        generation: u64,
+        id: u64,
+        spine_index: usize,
+        fragment: String,
+    },
     /// Decodes an image for the viewer; replies with `Reply::Image`.
     Image(ImageRequest),
     /// The page holding `position`; replies with `Reply::Located`.
@@ -197,6 +206,12 @@ pub enum Reply {
     Link {
         request: LinkRequest,
         result: Result<Option<Link>, String>,
+    },
+    #[allow(dead_code)] // The read-along resolver will receive this in Phase 2.
+    FragmentPosition {
+        generation: u64,
+        id: u64,
+        position: Option<Position>,
     },
     Image {
         request: ImageRequest,
@@ -606,6 +621,16 @@ impl Worker {
                                         Book::Pdf(_) => Ok(None),
                                     };
                                     send(Reply::Link { request, result });
+                                }
+                                return Ok(());
+                            }
+                            Command::FragmentPosition { generation: g, id, spine_index, fragment } => {
+                                if g == generation && let Some(Book::Cre(d)) = &doc {
+                                    send(Reply::FragmentPosition {
+                                        generation,
+                                        id,
+                                        position: d.fragment_position(spine_index, &fragment),
+                                    });
                                 }
                                 return Ok(());
                             }

@@ -182,6 +182,13 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn verso_cre_position(doc: *mut VersoCreDoc, buf: *mut c_char, len: c_int) -> c_int;
+    pub fn verso_cre_fragment_position(
+        doc: *mut VersoCreDoc,
+        spine_index: std::ffi::c_uint,
+        fragment: *const c_char,
+        buf: *mut c_char,
+        len: c_int,
+    ) -> c_int;
     pub fn verso_cre_page_info(
         doc: *mut VersoCreDoc,
         skip_pos: *const c_char,

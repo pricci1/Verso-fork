@@ -852,6 +852,17 @@ impl CreDocument {
         Ok(Position(read_string(|buf, len| unsafe { sys::verso_cre_position(self.raw, buf, len) })?))
     }
 
+    /// Resolve a merged EPUB DOM ID without reading or changing the layout.
+    pub fn fragment_position(&self, spine_index: usize, fragment: &str) -> Option<Position> {
+        let spine_index = spine_index.try_into().ok()?;
+        let fragment = CString::new(fragment).ok()?;
+        read_string(|buf, len| unsafe {
+            sys::verso_cre_fragment_position(self.raw, spine_index, fragment.as_ptr(), buf, len)
+        })
+        .ok()
+        .map(Position)
+    }
+
     #[cfg(test)]
     pub fn progress(&mut self) -> u32 {
         if self.current_page() == 0 {

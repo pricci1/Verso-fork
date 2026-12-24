@@ -35,6 +35,7 @@ mod online;
 mod page_layout;
 mod perf;
 mod platform;
+mod readalong;
 mod reader;
 mod report;
 mod screens;

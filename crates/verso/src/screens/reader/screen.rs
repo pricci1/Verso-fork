@@ -440,6 +440,7 @@ impl Screen for Reader {
         if let Some(result) = self.annotations.koreader.take() {
             self.koreader_checked(result);
         }
+        self.receive_overlays(cx);
         self.receive_language();
         let had_error = self.save_error.is_some();
         for result in self.persistence.drain() {
@@ -495,6 +496,7 @@ impl Screen for Reader {
             if self.language.needs_detection() {
                 self.language.detect_at = Some(at);
             }
+            self.detect_overlays();
         }
         self.save();
         self.track_reading(Moment::now());
