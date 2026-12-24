@@ -1,14 +1,29 @@
 //! The audio player behind Read along; `readalong::worker` is its only caller.
-//! `open` picks the player: a scripted one in the headless simulator, so
-//! captures and tests are repeatable. The Kindle has none yet.
+//! `open` picks the player: mpv in the simulator's window, and a silent
+//! scripted one headless, so captures and tests are repeatable. The Kindle has
+//! none yet.
 
 use anyhow::Result;
 use std::path::Path;
+#[cfg(feature = "desktop")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "desktop")]
+mod mpv;
 #[cfg(any(feature = "desktop", test))]
 pub mod scripted;
 
+#[cfg(feature = "desktop")]
+static SCRIPTED: AtomicBool = AtomicBool::new(false);
+
+/// Plays the scripted player from here on, not mpv.
+#[cfg(feature = "desktop")]
+pub fn use_script() {
+    SCRIPTED.store(true, Ordering::Relaxed);
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))] // The Kindle has no player yet.
 pub enum State {
     #[default]
     Idle,
@@ -79,7 +94,11 @@ impl Adapter for Unavailable {
 /// The device's player.
 pub fn open() -> Box<dyn Adapter> {
     #[cfg(feature = "desktop")]
-    return Box::new(scripted::Scripted::new(scripted::clock()));
+    return if SCRIPTED.load(Ordering::Relaxed) {
+        Box::new(scripted::Scripted::new(scripted::clock()))
+    } else {
+        Box::new(mpv::Mpv::new("mpv", &[]))
+    };
     #[cfg(not(feature = "desktop"))]
     Box::new(Unavailable)
 }

@@ -74,7 +74,10 @@ Copy any test EPUBs into the gitignored `testbooks/` folder (or pass
 - **Useful env vars:** `VERSO_DATA` (state folder), `VERSO_FONT_DIRS`
   (`:`-separated), `VERSO_WORDFORMS`, `VERSO_SIM_BATTERY` (`82` or `82+`),
   `VERSO_SIM_SCALE`, `VERSO_SIM_KALEIDO=1`, `VERSO_UPDATE_URL`,
-  `VERSO_UPDATE_KEY` (simulator-only minisign `.pub`), `VERSO_LAUNCHER_PROTOCOL=2`.
+  `VERSO_UPDATE_KEY` (simulator-only minisign `.pub`), `VERSO_LAUNCHER_PROTOCOL=2`,
+  `VERSO_SIM_AUDIO=mpv` (headless narration plays on mpv, not a scripted clock).
+- **Read along:** the simulator plays narration with `mpv`, which must be on
+  `PATH`. `cargo test -p verso mpv -- --ignored` checks the player against it.
 
 ### Testing on a Kindle
 

@@ -206,6 +206,9 @@ fn run(
             .and(status.position)
             .map_or(0, |position| crossings.1.partition_point(|&t| t <= position));
         let update = Update { status, crossed, done };
+        if (sent.status.state, sent.status.clip) != (update.status.state, update.status.clip) {
+            log::debug!("read-along: {:?}, clip {:?}", update.status.state, update.status.clip);
+        }
         if shows_change(&sent, &update, watch) {
             sent = update.clone();
             if updates.send(update).is_err() {
