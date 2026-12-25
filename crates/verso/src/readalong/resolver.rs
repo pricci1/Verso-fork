@@ -48,20 +48,31 @@ pub fn passage(doc: &CreDocument, overlays: &Overlays, index: usize) -> Option<T
     resolve(doc, clip, following)
 }
 
-/// The next distinct target can bound this passage only within its XHTML.
-/// Repeated consecutive clips for one fragment share the same passage.
-pub fn resolve(doc: &CreDocument, clip: &Clip, following: &[Clip]) -> Option<TextRange> {
+/// Where a passage can lie, known without reading its text: it starts at
+/// `start`, and ends no later than `end` where another target bounds it.
+pub struct Extent {
+    pub start: Position,
+    pub end: Option<Position>,
+}
+
+/// The extent of the passage starting at clip `index`; none when it can't be
+/// resolved. Far cheaper than `passage`, which may still refuse it.
+pub fn extent(doc: &CreDocument, overlays: &Overlays, index: usize) -> Option<Extent> {
+    let (clip, following) = overlays.timeline.clips.get(index..)?.split_first()?;
+    bounds(doc, clip, following).map(|(_, extent)| extent)
+}
+
+/// The target's anchor and the passage's extent. The next distinct target can
+/// bound a passage only within its XHTML; repeated consecutive clips for one
+/// fragment share the same passage.
+fn bounds(doc: &CreDocument, clip: &Clip, following: &[Clip]) -> Option<(Position, Extent)> {
     let target = anchor(doc, clip)?;
-    let text = doc.target_text(&target)?;
-    if text.trim().is_empty() {
-        return None;
-    }
     let start = doc.next_visible_char(&target)?;
     let next = following
         .iter()
         .take_while(|c| c.spine_index == clip.spine_index && c.text_path == clip.text_path)
         .find(|c| c.text_fragment != clip.text_fragment);
-    let boundary = if let Some(next) = next {
+    let end = if let Some(next) = next {
         let next = anchor(doc, next)?;
         if doc.compare_positions(&target, &next)? != Less {
             return None;
@@ -74,7 +85,15 @@ pub fn resolve(doc: &CreDocument, clip: &Clip, following: &[Clip]) -> Option<Tex
     } else {
         None
     };
+    Some((target, Extent { start, end }))
+}
 
+pub fn resolve(doc: &CreDocument, clip: &Clip, following: &[Clip]) -> Option<TextRange> {
+    let (target, Extent { start, end: boundary }) = bounds(doc, clip, following)?;
+    let text = doc.target_text(&target)?;
+    if text.trim().is_empty() {
+        return None;
+    }
     let mut range = TextRange { end: start.clone(), start };
     let mut bytes = 0;
     for _ in 0..MAX_STEPS {
