@@ -4,7 +4,9 @@
 //!
 //! A track is claimed from a freshly published idle daemon with `load`, and
 //! let go by `stop` and a publication that shows it. Between the two KinAMP
-//! may hold the extracted file.
+//! may hold the extracted file. An absent daemon is started, and a track that
+//! a dead Verso left playing is taken back (`service`). A running daemon is
+//! never killed or replaced.
 //!
 //! What KinAMP does shapes the rest (`cli_player.cpp`; each seen on a host
 //! build):
@@ -22,18 +24,22 @@
 //!   deaf to every command. Opening that pipe lets it go on.
 
 mod port;
+mod service;
 #[cfg(test)]
 mod tests;
 
+pub use service::{Install, quit_idle};
+
 use super::{Adapter, State, Status};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use port::{Command, Port, State as Daemon};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const NOT_RUNNING: &str = "KinAMP isn't running.";
+const NOT_INSTALLED: &str =
+    "KinAMP isn't installed. Put it in the KinAMP folder on your Kindle, then press Start again.";
 const BUSY: &str = "KinAMP is playing other audio. Stop it, then press Start again.";
 const NO_BLUETOOTH: &str = "No Bluetooth audio device is connected. Connect one, then press Start again.";
 const NOT_READY: &str = "KinAMP didn't become ready. Check its installation, then press Start again.";
@@ -46,6 +52,8 @@ const ANSWER: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy)]
 pub struct Timeouts {
+    /// For a daemon just started, or one not answering yet.
+    pub start: Duration,
     /// For the idle publication a track is claimed from.
     pub claim: Duration,
     /// For audio after `load`. KinAMP reads all of an MP3 to learn its length.
@@ -56,12 +64,22 @@ pub struct Timeouts {
     pub output_check: Duration,
 }
 
+/// Starts an install's binary with a runtime folder.
+type Launch = dyn Fn(&Install, &Path) -> std::io::Result<()> + Send;
+
 /// Where the daemon is and what surrounds it.
 pub struct Setup {
     /// Holds `kinamp_cmd`, `kinamp_status` and Verso's playlist.
     pub runtime: PathBuf,
     /// The pipe KinAMP's decoder and output meet on.
     pub audio_pipe: PathBuf,
+    /// Where KinAMP may be installed, the first that has its binary.
+    pub dirs: Vec<PathBuf>,
+    /// Where the system libraries that decide the binary are.
+    pub root: PathBuf,
+    /// The process list.
+    pub proc: PathBuf,
+    pub launch: Box<Launch>,
     /// `platform::bluetooth::enabled`; off means no device is connected.
     pub bluetooth: Box<dyn Fn() -> Option<bool> + Send>,
     pub timeouts: Timeouts,
@@ -69,12 +87,21 @@ pub struct Setup {
 
 impl Setup {
     pub fn device() -> Self {
-        let runtime = std::env::var_os("KINAMP_RUNTIME_DIR").filter(|dir| !dir.is_empty());
+        let set = |name| std::env::var_os(name).filter(|dir| !dir.is_empty()).map(PathBuf::from);
+        let runtime = set("KINAMP_RUNTIME_DIR");
+        // `KINAMP_DIR` overrides the folders KinAMP's own plugin looks in.
+        let dirs = set("KINAMP_DIR")
+            .map_or_else(|| ["/mnt/us/KinAMP", "/mnt/us/koreader/kinamp"].map(PathBuf::from).into(), |dir| vec![dir]);
         Self {
-            runtime: runtime.map_or_else(|| PathBuf::from("/tmp"), PathBuf::from),
+            runtime: runtime.unwrap_or_else(|| PathBuf::from("/tmp")),
             audio_pipe: PathBuf::from("/tmp/kinamp_audio_pipe"),
+            dirs,
+            root: PathBuf::from("/"),
+            proc: PathBuf::from("/proc"),
+            launch: Box::new(Install::launch),
             bluetooth: Box::new(crate::platform::bluetooth::enabled),
             timeouts: Timeouts {
+                start: Duration::from_secs(6),
                 claim: Duration::from_secs(3),
                 load: Duration::from_secs(10),
                 release: Duration::from_secs(2),
@@ -86,6 +113,8 @@ impl Setup {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
+    /// Waiting for the daemon to answer.
+    Starting,
     /// Waiting for a fresh idle publication.
     Claiming,
     /// `load` or a restarting `seek` sent; waiting to see it play.
@@ -112,6 +141,10 @@ struct Track {
     since: Instant,
     /// The publication last acted on.
     seen: Option<port::Token>,
+    /// Verso started the daemon for this track, and hasn't recorded it yet.
+    launched: bool,
+    /// An orphaned track has been told to stop.
+    stopped_orphan: bool,
     /// `load` has been sent, so only a seen `stop` frees the file.
     claimed: bool,
     playlist: Option<PathBuf>,
@@ -171,19 +204,33 @@ impl Kinamp {
         (self.setup.bluetooth)() == Some(false)
     }
 
+    /// Looks for a daemon, starting one if there is none. Sends it nothing to
+    /// play: that waits for a fresh idle publication.
     fn prepare(&mut self, path: &Path, position: f64, paused: bool) -> Result<()> {
         let audio = std::path::absolute(path)?;
         ensure!(audio.to_str().is_some_and(|p| !p.contains(['\0', '\r', '\n'])), "unsafe audio path");
-        ensure!(self.port.running(), NOT_RUNNING);
+        let runtime = &self.setup.runtime;
+        let running = self.port.running();
+        // Without a daemon this is a dead one's, to be told from a new one's.
         let current = self.port.status()?;
-        ensure!(current.as_ref().is_none_or(|s| s.state == Daemon::Stopped), BUSY);
+        if running && let Some(status) = &current {
+            ensure!(status.state == Daemon::Stopped || service::orphan(runtime, status), BUSY);
+        }
         ensure!(!self.bluetooth_off(), NO_BLUETOOTH);
+        let mut launched = false;
+        if !running && !service::any_process(&self.setup.proc) {
+            let install = Install::find(&self.setup.dirs, &self.setup.root).context(NOT_INSTALLED)?;
+            (self.setup.launch)(&install, runtime).context("Couldn't start KinAMP.")?;
+            launched = true;
+        }
         let now = Instant::now();
         self.track = Some(Track {
             audio,
-            phase: Phase::Claiming,
+            phase: if running { Phase::Claiming } else { Phase::Starting },
             since: now,
             seen: current.map(|s| s.token),
+            launched,
+            stopped_orphan: false,
             claimed: false,
             playlist: None,
             capable: false,
@@ -198,7 +245,10 @@ impl Kinamp {
             checked_output: now,
             interrupted: false,
         });
-        self.port.send(&[Command::Status])
+        if running {
+            self.port.send(&[Command::Status])?;
+        }
+        Ok(())
     }
 
     /// Moves the track on by what KinAMP has published.
@@ -228,6 +278,11 @@ impl Kinamp {
         match track.phase {
             Phase::Releasing(before) => return Ok(!self.released(track, before)),
             Phase::Ended => return Ok(true),
+            Phase::Starting if self.port.running() => (track.phase, track.since) = (Phase::Claiming, Instant::now()),
+            Phase::Starting if track.since.elapsed() > self.setup.timeouts.start => {
+                return Err(Fault::Error(NOT_READY.into()));
+            }
+            Phase::Starting => return Ok(true),
             _ => {}
         }
         if !self.port.running() {
@@ -265,15 +320,30 @@ impl Kinamp {
     /// Takes the idle daemon: the playlist, the speed and the place to start,
     /// in one write.
     fn claim(&mut self, track: &mut Track, status: &port::Status) -> Result<(), Fault> {
+        let runtime = &self.setup.runtime;
+        if std::mem::take(&mut track.launched) {
+            service::started(runtime, status.pid);
+        }
+        let orphan = service::orphan(runtime, status);
         if status.state != Daemon::Stopped {
-            return Err(Fault::Error(BUSY.into()));
+            if !orphan {
+                return Err(Fault::Error(BUSY.into()));
+            }
+            if !std::mem::replace(&mut track.stopped_orphan, true) {
+                self.port.send(&[Command::Stop, Command::Status])?;
+            }
+            return Ok(());
+        }
+        if orphan {
+            service::clear_orphan(runtime);
         }
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!("verso-{}-{}.m3u", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let playlist = self.setup.runtime.join(name);
+        let playlist = runtime.join(name);
         std::fs::write(&playlist, format!("{}\n", track.audio.display()))
             .map_err(|e| Fault::Error(format!("couldn't write the playlist: {e}")))?;
         track.playlist = Some(playlist.clone());
+        service::claim(runtime, status, &track.audio, &playlist)?;
         track.capable = status.speed_capable;
         self.capable.set(Some(track.capable));
 
@@ -418,11 +488,13 @@ impl Kinamp {
         Some(status.token) != before && (ours && status.state == Daemon::Stopped || !ours && !status.path.is_empty())
     }
 
+    /// Drops what was written for a track the daemon doesn't hold.
     fn forget(&mut self, track: Track) {
-        if let Some(playlist) = &track.playlist
-            && let Err(e) = std::fs::remove_file(playlist)
-        {
-            log::warn!("read-along: removing the playlist: {e}");
+        if let Some(playlist) = &track.playlist {
+            service::disown(&self.setup.runtime, playlist);
+            if let Err(e) = std::fs::remove_file(playlist) {
+                log::warn!("read-along: removing the playlist: {e}");
+            }
         }
     }
 
@@ -454,7 +526,7 @@ impl Kinamp {
         }
         let Some(track) = &self.track else { return Status::default() };
         let state = match track.phase {
-            Phase::Claiming | Phase::Loading | Phase::Releasing(_) => State::Loading,
+            Phase::Starting | Phase::Claiming | Phase::Loading | Phase::Releasing(_) => State::Loading,
             Phase::Ended => State::Ended,
             Phase::Active if track.interrupted || track.daemon == Some(Daemon::Paused) => State::Paused,
             Phase::Active => State::Playing,
@@ -572,8 +644,12 @@ impl Adapter for Kinamp {
             if let Some(capable) = self.capable.get() {
                 return capable;
             }
+            // A running daemon says; without one, the binary that would run.
             let published = self.port.running().then(|| self.port.status().ok().flatten()).flatten();
-            let capable = published.is_some_and(|s| s.speed_capable);
+            let capable = published.map_or_else(
+                || Install::find(&self.setup.dirs, &self.setup.root).is_some_and(|i| i.speed()),
+                |s| s.speed_capable,
+            );
             self.capable.set(Some(capable));
             capable
         })

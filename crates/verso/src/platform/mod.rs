@@ -36,7 +36,6 @@ pub mod mdns;
 mod motion;
 #[cfg(any(feature = "kindle", test))]
 mod power;
-#[cfg(any(feature = "kindle", test))]
 #[cfg_attr(not(feature = "kindle"), allow(dead_code))]
 mod process;
 #[cfg(any(feature = "kindle", test))]

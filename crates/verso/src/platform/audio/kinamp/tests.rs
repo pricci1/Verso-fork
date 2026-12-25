@@ -11,6 +11,33 @@ use daemon::Daemon as Fake;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// A device with nothing installed or running under `dir`.
+fn setup(dir: &Path, timeouts: Timeouts) -> Setup {
+    std::fs::create_dir_all(dir.join("proc")).unwrap();
+    Setup {
+        runtime: dir.into(),
+        audio_pipe: dir.join("audio_pipe"),
+        dirs: vec![dir.join("kinamp")],
+        root: dir.join("root"),
+        proc: dir.join("proc"),
+        launch: Box::new(|_, _| panic!("a daemon is running")),
+        bluetooth: Box::new(|| None),
+        timeouts,
+    }
+}
+
+fn write(path: &Path, content: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+/// This process as the records name it.
+fn this_process() -> String {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let start = stat.rsplit_once(')').unwrap().1.split_ascii_whitespace().nth(19).unwrap();
+    format!("{}:{start}", std::process::id())
+}
+
 struct Rig {
     fake: Fake,
     bluetooth: Arc<AtomicBool>,
@@ -20,6 +47,7 @@ struct Rig {
 
 fn timeouts() -> Timeouts {
     Timeouts {
+        start: Duration::from_millis(300),
         claim: Duration::from_secs(2),
         load: Duration::from_secs(1),
         release: Duration::from_secs(1),
@@ -37,12 +65,8 @@ impl Rig {
         let fake = Fake::start(dir.path(), speed);
         let bluetooth = Arc::new(AtomicBool::new(true));
         let on = bluetooth.clone();
-        let player = Kinamp::new(Setup {
-            runtime: dir.path().into(),
-            audio_pipe: dir.path().join("audio_pipe"),
-            bluetooth: Box::new(move || Some(on.load(Ordering::SeqCst))),
-            timeouts,
-        });
+        let bluetooth_on = Box::new(move || Some(on.load(Ordering::SeqCst)));
+        let player = Kinamp::new(Setup { bluetooth: bluetooth_on, ..setup(dir.path(), timeouts) });
         Self { fake, bluetooth, player, dir }
     }
 
@@ -220,10 +244,10 @@ fn the_end_of_a_track_releases_it_for_the_next() {
     let (first, second) = (rig.track("a.mp3", 8.0), rig.track("b.mp3", 8.0));
     rig.player.open(&first, 6.0, false, 1.0).unwrap();
     rig.at(State::Playing, 6.0);
+    rig.expect(&["load", "index 0", "seek 6"]);
     rig.fake.advance(3.0);
     // Stopped, at an old position: the end.
     rig.until("the end", |s| s.state == State::Ended);
-    rig.expect(&["load", "index 0", "seek 6"]);
     rig.player.stop().unwrap();
     rig.until("release", |s| s.state == State::Idle);
     rig.expect(&["stop"]);
@@ -341,6 +365,151 @@ fn a_daemon_that_goes_ends_narration_and_one_that_wont_answer_keeps_the_file() {
     assert_eq!(rig.playlists(), 1);
 }
 
+#[test]
+fn an_absent_daemon_is_started_recorded_and_quit_on_exit_only_when_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let started = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let daemons = started.clone();
+    let launch = move |install: &Install, runtime: &Path| {
+        daemons.lock().unwrap().push((install.binary.clone(), Fake::start(runtime, false)));
+        Ok(())
+    };
+    let mut player = Kinamp::new(Setup { launch: Box::new(launch), ..setup(root, timeouts()) });
+    let track = root.join("a.mp3");
+    write(&track, "100");
+    let refused = player.open(&track, 0.0, false, 1.0).unwrap_err().to_string();
+    assert_eq!(refused, NOT_INSTALLED);
+    assert!(player.status().recoverable);
+    // Asking about speed starts nothing.
+    assert!(!player.supports_speed());
+    assert!(started.lock().unwrap().is_empty() && !root.join("kinamp_cmd").exists());
+
+    // No hard-float loader under `root`: the old devices' binary.
+    write(&root.join("kinamp/KinAMP-minimal-pw2"), "a build with capabilities=speed-v1 in it");
+    assert!(Kinamp::new(setup(root, timeouts())).supports_speed(), "the binary says so");
+    player.stop().unwrap();
+    player.open(&track, 0.0, false, 1.0).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while player.status().state != State::Playing {
+        assert!(Instant::now() < deadline, "{:?}", player.status());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let binary = started.lock().unwrap()[0].0.clone();
+    assert_eq!(binary, root.join("kinamp/KinAMP-minimal-pw2"));
+    let record = |name: &str| std::fs::read_to_string(root.join(name));
+    assert_eq!(record("verso-kinamp-started").unwrap(), format!("{}\n", this_process()));
+    let owner = record("verso-kinamp-owner").unwrap();
+    let owner: Vec<&str> = owner.lines().collect();
+    assert_eq!(owner[..3], [this_process(), this_process(), track.display().to_string()]);
+
+    let quits = || started.lock().unwrap()[0].1.log().iter().filter(|c| *c == "quit").count();
+    quit_idle(root);
+    assert_eq!(quits(), 0, "a playing daemon is left alone");
+    assert!(player.close());
+    assert!(record("verso-kinamp-owner").is_err(), "released");
+    quit_idle(root);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while root.join("kinamp_cmd").exists() {
+        assert!(Instant::now() < deadline, "the daemon didn't go");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(quits(), 1);
+    assert_eq!(started.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_daemon_that_doesnt_come_up_is_reported_and_one_that_exists_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(&root.join("kinamp/KinAMP-minimal-pw2"), "");
+    let launches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = launches.clone();
+    let launch = move |_: &Install, _: &Path| {
+        count.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    };
+    let mut player = Kinamp::new(Setup { launch: Box::new(launch), ..setup(root, timeouts()) });
+    let track = root.join("a.mp3");
+    write(&track, "100");
+    let mut fail = || {
+        player.open(&track, 0.0, false, 1.0).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = player.status();
+            if status.state == State::Error {
+                assert_eq!((status.error.as_deref(), status.recoverable), (Some(NOT_READY), true));
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        player.stop().unwrap();
+        launches.load(Ordering::SeqCst)
+    };
+    assert_eq!(fail(), 1);
+    // A process without a FIFO may still be starting, or have lost it.
+    write(&root.join("proc/77/comm"), "KinAMP-minimal\n");
+    assert_eq!(fail(), 1);
+}
+
+#[test]
+fn only_a_dead_versos_own_track_in_the_same_daemon_is_taken_back() {
+    let mut rig = Rig::new(false);
+    let left = rig.track("left.mp3", 100.0);
+    let playlist = rig.dir.path().join("verso-1-0.m3u");
+    write(&playlist, &format!("{}\n", left.display()));
+    let records = rig.dir.path().join("verso-kinamp-owner");
+    let record = |verso: &str, daemon: &str, audio: &Path| {
+        write(&records, &format!("{verso}\n{daemon}\n{}\n{}\n", audio.display(), playlist.display()));
+    };
+    rig.fake.client(&format!("load {}\nindex 0", playlist.display()));
+    rig.published(Daemon::Playing);
+    rig.sent();
+    let track = rig.track("a.mp3", 100.0);
+    // No process has this PID, so whoever wrote it is gone.
+    let dead = "4294967000:1";
+    let me = this_process();
+    for (verso, daemon, audio) in [(me.as_str(), me.as_str(), &left), (dead, "1:0", &left), (dead, &me, &track)] {
+        record(verso, daemon, audio);
+        let refused = rig.player.open(&track, 0.0, false, 1.0).unwrap_err().to_string();
+        assert_eq!(refused, BUSY, "{verso} {daemon} {}", audio.display());
+        rig.player.stop().unwrap();
+    }
+    rig.expect(&[]);
+
+    record(dead, &me, &left);
+    rig.player.open(&track, 0.0, false, 1.0).unwrap();
+    rig.at(State::Playing, 0.0);
+    rig.expect(&["stop", "load", "index 0"]);
+    assert!(!playlist.exists());
+    assert!(std::fs::read_to_string(&records).unwrap().contains("a.mp3"));
+}
+
+#[test]
+fn the_binary_follows_the_devices_libraries() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, kinamp) = (dir.path().join("root"), dir.path().join("kinamp"));
+    for name in ["KinAMP-minimal", "KinAMP-minimal-gst", "KinAMP-minimal-pw2"] {
+        write(&kinamp.join(name), "");
+    }
+    let dirs = [dir.path().join("absent"), kinamp.clone()];
+    let chosen = || {
+        let install = Install::find(&dirs, &root).unwrap();
+        let name = |p: &Path| p.strip_prefix(&kinamp).unwrap().to_str().unwrap().to_owned();
+        (name(&install.binary), name(&install.libraries))
+    };
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(chosen(), pair("KinAMP-minimal-pw2", "libs_pw2"));
+    write(&root.join("lib/ld-linux-armhf.so.3"), "");
+    assert_eq!(chosen(), pair("KinAMP-minimal", "libs_hf"));
+    write(&root.join("usr/lib/libgstreamer-1.0.so.0"), "");
+    assert_eq!(chosen(), pair("KinAMP-minimal-gst", "libs_hf"));
+    write(&root.join("usr/lib/libgstreamer-0.10.so.0"), "");
+    assert_eq!(chosen(), pair("KinAMP-minimal", "libs_hf"));
+    assert!(!Install::find(&dirs, &root).unwrap().speed());
+}
+
 /// The same against KinAMP itself, built for this machine with a silent sink:
 /// `VERSO_KINAMP=<KinAMP-minimal> cargo test -p verso real_kinamp -- --ignored`
 /// (build with `-DGST10=ON -DKINAMP_MINIMAL_ONLY=ON -DKINAMP_KOBO=ON
@@ -348,7 +517,7 @@ fn a_daemon_that_goes_ends_narration_and_one_that_wont_answer_keeps_the_file() {
 #[test]
 #[ignore = "needs a host build of KinAMP and ffmpeg"]
 fn real_kinamp() {
-    use std::process::{Command as Process, Stdio};
+    use std::process::Command as Process;
     let binary = std::env::var_os("VERSO_KINAMP").expect("VERSO_KINAMP names a host KinAMP-minimal");
     let dir = tempfile::tempdir().unwrap();
     let track = dir.path().join("tone.m4a");
@@ -358,26 +527,16 @@ fn real_kinamp() {
         .status()
         .unwrap();
     assert!(made.success());
-    let mut daemon = Process::new(binary)
-        .arg("--idle")
-        .current_dir(dir.path())
-        .env("KINAMP_RUNTIME_DIR", dir.path())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    // The adapter starts it, as the binary for a device without hard float.
+    let kinamp = dir.path().join("kinamp");
+    std::fs::create_dir_all(&kinamp).unwrap();
+    std::os::unix::fs::symlink(binary, kinamp.join("KinAMP-minimal-pw2")).unwrap();
     let mut player = Kinamp::new(Setup {
-        runtime: dir.path().into(),
         audio_pipe: PathBuf::from("/tmp/kinamp_audio_pipe"),
-        bluetooth: Box::new(|| None),
-        timeouts: Setup::device().timeouts,
+        launch: Box::new(Install::launch),
+        ..setup(dir.path(), Setup::device().timeouts)
     });
-    let port = Port::new(dir.path());
     let started = Instant::now();
-    while !(port.running() && port.status().unwrap().is_some()) {
-        assert!(started.elapsed() < Duration::from_secs(5), "the daemon didn't start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
     let until = |player: &mut Kinamp, what: &str, done: &dyn Fn(&Status) -> bool| loop {
         let status = player.status();
         assert!(status.state != State::Error, "{what}: {status:?}");
@@ -407,7 +566,11 @@ fn real_kinamp() {
     until(&mut player, "the end", &|s| s.state == State::Ended);
     player.stop().unwrap();
     until(&mut player, "release", &|s| s.state == State::Idle);
+    quit_idle(dir.path());
+    let gone = Instant::now();
+    while dir.path().join("kinamp_cmd").exists() {
+        assert!(gone.elapsed() < Duration::from_secs(5), "the daemon didn't quit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     println!("speed {speed}: paused at {paused}, resumed to {resumed}");
-    let _ = port.send(&[Command::Quit]);
-    let _ = daemon.wait();
 }

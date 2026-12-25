@@ -28,7 +28,6 @@ pub enum Command<'a> {
     Seek(u64),
     Speed(f64),
     Status,
-    #[allow(dead_code)] // Sent on exit, with the daemon Verso started.
     Quit,
 }
 
@@ -86,7 +85,6 @@ pub enum State {
 pub struct Token(u64, i64, i64, u64);
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // The records of who holds a track use the rest.
 pub struct Status {
     pub token: Token,
     pub pid: u32,

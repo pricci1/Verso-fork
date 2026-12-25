@@ -73,6 +73,15 @@ pub trait Adapter {
     fn close(&mut self) -> bool;
 }
 
+/// Verso is leaving: a KinAMP it started and that is idle quits.
+pub fn on_exit() {
+    #[cfg(feature = "desktop")]
+    if SIM.load(Ordering::Relaxed) != Sim::Kinamp as u8 {
+        return;
+    }
+    kinamp::quit_idle(&kinamp::Setup::device().runtime);
+}
+
 /// The device's player.
 pub fn open() -> Box<dyn Adapter> {
     #[cfg(feature = "desktop")]

@@ -732,6 +732,7 @@ fn run() -> Result<i32> {
     drop(app);
     // Their narration stopped with them: its files go before the process does.
     readalong::worker::join_all();
+    platform::audio::on_exit();
     store.wifi().shutdown();
     log::info!("bye{}", if code == 0 { String::new() } else { format!(" (exit code {code} for the launcher)") });
     Ok(code)
