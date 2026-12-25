@@ -1130,6 +1130,92 @@ impl CreDocument {
         .map(Position)
     }
 
+    pub fn normalize_position(&self, position: &Position) -> Option<Position> {
+        let p = CString::new(position.0.as_str()).ok()?;
+        read_string(|buf, len| unsafe { sys::verso_cre_normalize_position(self.raw, p.as_ptr(), buf, len) })
+            .ok()
+            .map(Position)
+    }
+
+    pub fn target_text(&self, position: &Position) -> Option<String> {
+        let p = CString::new(position.0.as_str()).ok()?;
+        read_string(|buf, len| unsafe { sys::verso_cre_range_text(self.raw, p.as_ptr(), std::ptr::null(), buf, len) })
+            .ok()
+    }
+
+    pub fn range_text(&self, range: &super::TextRange) -> Option<String> {
+        let start = CString::new(range.start.0.as_str()).ok()?;
+        let end = CString::new(range.end.0.as_str()).ok()?;
+        read_string(|buf, len| unsafe { sys::verso_cre_range_text(self.raw, start.as_ptr(), end.as_ptr(), buf, len) })
+            .ok()
+    }
+
+    pub fn next_visible_char(&self, position: &Position) -> Option<Position> {
+        let p = CString::new(position.0.as_str()).ok()?;
+        read_string(|buf, len| unsafe { sys::verso_cre_next_visible_char(self.raw, p.as_ptr(), buf, len) })
+            .ok()
+            .map(Position)
+    }
+
+    pub fn compare_positions(&self, left: &Position, right: &Position) -> Option<std::cmp::Ordering> {
+        use std::cmp::Ordering::*;
+        let left = CString::new(left.0.as_str()).ok()?;
+        let right = CString::new(right.0.as_str()).ok()?;
+        match unsafe { sys::verso_cre_compare_positions(self.raw, left.as_ptr(), right.as_ptr()) } {
+            -1 => Some(Less),
+            0 => Some(Equal),
+            1 => Some(Greater),
+            _ => None,
+        }
+    }
+
+    pub fn position_page(&self, position: &Position) -> Option<usize> {
+        let p = CString::new(position.0.as_str()).ok()?;
+        unsafe { sys::verso_cre_position_page(self.raw, p.as_ptr()) }.try_into().ok()
+    }
+
+    pub fn page_start(&self, page: usize) -> Option<Position> {
+        let page = page.try_into().ok()?;
+        read_string(|buf, len| unsafe { sys::verso_cre_page_start(self.raw, page, buf, len) }).ok().map(Position)
+    }
+
+    pub fn passage_rects(
+        &self,
+        page: usize,
+        range: &super::TextRange,
+    ) -> Option<Vec<(crate::geom::Rect, Option<super::TextLine>)>> {
+        let page = page.try_into().ok()?;
+        let start = CString::new(range.start.0.as_str()).ok()?;
+        let end = CString::new(range.end.0.as_str()).ok()?;
+        let get = |rects, lines, n| unsafe {
+            sys::verso_cre_passage_rects(self.raw, page, start.as_ptr(), end.as_ptr(), rects, lines, n)
+        };
+        let n = get(std::ptr::null_mut(), std::ptr::null_mut(), 0);
+        if !(0..=10000).contains(&n) {
+            return None;
+        }
+        if n == 0 {
+            return Some(Vec::new());
+        }
+        let mut rects = vec![sys::VersoCreRect::default(); n as usize];
+        let mut lines = vec![sys::VersoCreLine::default(); n as usize];
+        (get(rects.as_mut_ptr(), lines.as_mut_ptr(), n) == n).then(|| {
+            rects
+                .into_iter()
+                .zip(lines)
+                .map(|(r, line)| {
+                    let rect = crate::geom::Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top);
+                    let line = (line.baseline >= 0).then_some(super::TextLine {
+                        baseline: line.baseline,
+                        x_height: line.x_height,
+                        underline: line.underline,
+                    });
+                    (rect, line)
+                })
+                .collect()
+        })
+    }
+
     #[cfg(test)]
     pub fn progress(&mut self) -> u32 {
         if self.current_page() == 0 {

@@ -14,7 +14,7 @@ struct Resource {
 
 #[derive(Debug)]
 pub struct Timeline {
-    pub(super) clips: Vec<Clip>,
+    pub(crate) clips: Vec<Clip>,
     by_path: HashMap<String, usize>,
     resources: Vec<Resource>,
     chapters: HashMap<usize, usize>,

@@ -9,12 +9,26 @@ use crate::ui::widgets::{KeyboardLayout, fix_keyboard_layouts};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NarrationMark {
+    #[default]
+    MarginBar,
+    Underline,
+    Off,
+}
+
+impl NarrationMark {
+    pub const ALL: [Self; 3] = [Self::MarginBar, Self::Underline, Self::Off];
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub typography: Typography,
     /// Margins and the reader's top and bottom bars.
     pub page_layout: PageLayout,
+    pub narration_mark: NarrationMark,
     /// Which page numbering the reader uses outside the page bars. Missing in
     /// a saved file reads as `None`, which `normalize` migrates from the bars;
     /// read through `Settings::page_numbers()`.
@@ -293,6 +307,7 @@ impl Default for Settings {
         Self {
             typography: Typography::default(),
             page_layout: PageLayout::default(),
+            narration_mark: NarrationMark::default(),
             page_numbers: Some(PageNumbers::Screen),
             page_chars: None,
             legacy_footer: None,
@@ -1209,7 +1224,7 @@ mod tests {
         let path = dir.join("settings.json");
         std::fs::write(
             &path,
-            r#"{"series_badges":"yes","page_flash":7,"developer":true,"library_view":"shelf","library_progress_style":"wavy","text_files":"no","text_files_min_kb":-5}"#,
+            r#"{"series_badges":"yes","page_flash":7,"developer":true,"library_view":"shelf","library_progress_style":"wavy","text_files":"no","text_files_min_kb":-5,"narration_mark":"unknown"}"#,
         )?;
         let s = read_settings(&path).unwrap();
         assert_eq!(s.text_files(), TextFiles::default());
@@ -1217,6 +1232,7 @@ mod tests {
         assert_eq!(s.library_view, LibraryView::Tiles);
         assert_eq!(s.library_progress_style, ProgressStyle::Solid);
         assert_eq!(s.page_flash, 7);
+        assert_eq!(s.narration_mark, NarrationMark::MarginBar);
         assert!(s.developer);
         // Saved orientations keep their names; an unknown one (a newer
         // build's, after a rollback) falls back to portrait alone.

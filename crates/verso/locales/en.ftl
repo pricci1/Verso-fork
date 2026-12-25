@@ -828,6 +828,7 @@ settings-page-page-layout = Page layout
 settings-page-pages = Pages
 settings-page-tap-zones = Tap zones
 settings-page-highlights = Highlights
+settings-page-read-along = Read along
 settings-page-text-files = Text files
 settings-page-interface = Interface
 settings-page-interface-font = Interface font
@@ -869,6 +870,7 @@ settings-kw-page-layout = margins, bars, top bar, bottom bar, header, footer, pr
 settings-kw-pages = page numbers, book page, publisher, real pages, numbering, footnotes, endnotes, notes
 settings-kw-tap-zones = touch, turn pages, left-handed, halves, bookmark, rtl, arabic, hebrew, right-to-left
 settings-kw-highlights = underline, strikethrough, highlights
+settings-kw-read-along = narration, media overlay, audiobook
 settings-kw-text-files = txt, plain text, readme
 settings-kw-interface = appearance, language, interface
 settings-kw-interface-font = typeface, ui, menus, inter
@@ -887,6 +889,7 @@ settings-what-auto-rotate = auto-rotate
 settings-what-auto-wifi = Automatic Wi-Fi
 settings-what-corner-tap = the corner tap
 settings-what-reading-mark = the reading mark
+settings-what-narration-mark = the narration mark
 settings-what-dark-mode = dark mode
 settings-what-deepl-key = DeepL API key
 settings-what-drawer-tiles = Top Drawer tiles
@@ -3042,3 +3045,8 @@ readalong-unavailable-skipped =
         [one] Read along is unavailable · Skipped { $count } invalid clip
        *[other] Read along is unavailable · Skipped { $count } invalid clips
     }
+# Reading → Read along: how the passage being narrated is marked.
+readalong-mark = Narration mark
+readalong-mark-margin = Margin bar
+readalong-mark-underline = Underline
+readalong-kw-mark = margin bar, underline, highlight

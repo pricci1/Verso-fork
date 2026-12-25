@@ -314,6 +314,7 @@ impl Reader {
         self.settings_seen = self.store.settings_saves();
         self.settings.tap_zones = saved.tap_zones;
         self.settings.bookmark_corner = saved.bookmark_corner;
+        self.settings.narration_mark = saved.narration_mark;
         self.settings.reading_mark = saved.reading_mark;
         self.settings.rtl_page_turns = saved.rtl_page_turns;
         self.sync_overlay_rtl();

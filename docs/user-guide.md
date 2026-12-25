@@ -1629,8 +1629,11 @@ The guide is in English.
 words find settings too. Tap a result to open its page with the row marked, and
 tap Back to return to the results.
 
-Two pages are worth a note:
+A few pages are worth a note:
 
+- **Reading → Read along → Narration mark** chooses a margin bar (the default),
+  an underline, or no mark. The margin bar stays outside the text and is hidden
+  if the margin is too narrow. This setting does not start narration.
 - **Display** has orientation, full refresh, [Sleep screen](#sleep-screen)
   and **Interface**. Interface has the interface font, **Dark mode**, the
   [Top Drawer](#top-drawer) tiles, the keyboard layouts and, below them,

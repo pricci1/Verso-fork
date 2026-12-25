@@ -89,6 +89,7 @@ pub enum PageId {
     Pages,
     TapZones,
     Highlights,
+    ReadAlong,
     TextFiles,
     Interface,
     InterfaceFont,
@@ -121,7 +122,7 @@ impl PageId {
     /// `PageId` cannot carry (`SettingsScreen::Catalog` /
     /// `CatalogPreset`), so generic walks (search, the turn sweep) never
     /// meet them; the Catalogs list stays searchable instead.
-    pub const ALL: [PageId; 38] = [
+    pub const ALL: [PageId; 39] = [
         Self::Reading,
         Self::Display,
         Self::Library,
@@ -148,6 +149,7 @@ impl PageId {
         Self::Pages,
         Self::TapZones,
         Self::Highlights,
+        Self::ReadAlong,
         Self::TextFiles,
         Self::Interface,
         Self::InterfaceFont,
@@ -196,6 +198,7 @@ impl PageId {
             Self::Pages => "Pages",
             Self::TapZones => "Tap zones",
             Self::Highlights => "Highlights",
+            Self::ReadAlong => "Read along",
             Self::TextFiles => "Text files",
             Self::Interface => "Interface",
             Self::InterfaceFont => "Interface font",
@@ -243,6 +246,7 @@ impl PageId {
             Self::Pages => "settings-page-pages",
             Self::TapZones => "settings-page-tap-zones",
             Self::Highlights => "settings-page-highlights",
+            Self::ReadAlong => "settings-page-read-along",
             Self::TextFiles => "settings-page-text-files",
             Self::Interface => "settings-page-interface",
             Self::InterfaceFont => "settings-page-interface-font",
@@ -274,7 +278,7 @@ impl PageId {
     /// Its picture on the list (and in search results).
     pub fn icon(self) -> Icon {
         match self {
-            Self::Reading | Self::Pages | Self::TapZones => Icon::BookOpen,
+            Self::Reading | Self::Pages | Self::TapZones | Self::ReadAlong => Icon::BookOpen,
             Self::Text | Self::InterfaceFont => Icon::TextSize,
             Self::PageLayout => Icon::Layout,
             Self::Display | Self::Refresh => Icon::Sun,
@@ -322,9 +326,13 @@ impl PageId {
             Self::Calibre => Some(Self::Library),
             Self::CalibreFolder => Some(Self::Calibre),
             Self::SyncServer | Self::ProgressSyncOptions => Some(Self::ProgressSync),
-            Self::Text | Self::PageLayout | Self::Pages | Self::TapZones | Self::Highlights | Self::ProgressSync => {
-                Some(Self::Reading)
-            }
+            Self::Text
+            | Self::PageLayout
+            | Self::Pages
+            | Self::TapZones
+            | Self::Highlights
+            | Self::ReadAlong
+            | Self::ProgressSync => Some(Self::Reading),
             _ => None,
         }
     }
@@ -375,6 +383,7 @@ impl PageId {
             Self::Pages => "settings-kw-pages",
             Self::TapZones => "settings-kw-tap-zones",
             Self::Highlights => "settings-kw-highlights",
+            Self::ReadAlong => "settings-kw-read-along",
             Self::TextFiles => "settings-kw-text-files",
             Self::Interface => "settings-kw-interface",
             Self::InterfaceFont => "settings-kw-interface-font",
@@ -421,6 +430,7 @@ impl PageId {
             Self::Pages => "pages",
             Self::TapZones => "tap-zones",
             Self::Highlights => "highlights",
+            Self::ReadAlong => "read-along",
             Self::TextFiles => "text-files",
             Self::Interface => "interface",
             Self::InterfaceFont => "interface-font",
@@ -472,6 +482,7 @@ impl PageId {
             Self::Pages => reading::pages_summary(&s, l10n),
             Self::TapZones => reading::tap_zones_summary(&s, l10n),
             Self::Highlights => reading::highlights_summary(&s, reading::colour_screen(store), l10n),
+            Self::ReadAlong => reading::read_along_summary(&s, store.l10n()),
             Self::TextFiles => text_files::summary(&s, l10n),
             Self::Interface => interface::summary(&s, l10n),
             Self::InterfaceFont => interface::font_summary(&s),
@@ -531,6 +542,7 @@ impl PageId {
             Self::Pages => page!(reading::PagesPage::new(store)),
             Self::TapZones => page!(reading::TapZonesPage::new(screen, store)),
             Self::Highlights => page!(reading::HighlightsPage::new(store)),
+            Self::ReadAlong => page!(reading::ReadAlongPage(store)),
             Self::TextFiles => page!(text_files::TextFilesPage::new(t, screen, store)),
             Self::Interface => page!(interface::InterfacePage::new(env.clone())),
             Self::InterfaceFont => Box::new(interface::InterfaceFontScreen::new(t, screen, env.clone())),
@@ -573,6 +585,7 @@ impl PageId {
             Self::Pages => reading::PagesPage::new(store).sections(),
             Self::TapZones => reading::TapZonesPage::new(screen, store).sections(),
             Self::Highlights => reading::HighlightsPage::new(store).sections(),
+            Self::ReadAlong => reading::ReadAlongPage(store).sections(),
             Self::TextFiles => text_files::TextFilesPage::new(t, screen, store).sections(),
             Self::Interface => interface::InterfacePage::new(env.clone()).sections(),
             Self::ProgressSync => progress_sync::ProgressSyncPage::new(env.clone()).sections(),

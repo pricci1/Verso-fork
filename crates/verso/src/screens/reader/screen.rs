@@ -295,7 +295,8 @@ impl Screen for Reader {
         }
     }
     fn busy(&self) -> bool {
-        self.annotations.resolving
+        self.narration_busy()
+            || self.annotations.resolving
             || self.offer.busy()
             || self.language.busy()
             || self.annotations.paint_pending
@@ -348,6 +349,7 @@ impl Screen for Reader {
         if let Overlay::Lookup(lookup) = &mut self.overlay { lookup.on_idle(text) } else { false }
     }
     fn on_tick(&mut self, cx: &mut EventCx) -> Action {
+        self.update_narration(cx);
         if let Overlay::Text(s) = &mut self.overlay {
             let typography = self.settings.typography.clone();
             if s.on_tick(cx.now, &mut self.settings.typography) {
@@ -425,6 +427,7 @@ impl Screen for Reader {
         }
         // A pull *Sync now* asked for while Settings was on top.
         self.receive_sync(cx);
+        self.update_narration(cx);
     }
     fn on_background(&mut self, cx: &mut EventCx) {
         if self.store.settings_saves() != self.settings_seen {
@@ -455,6 +458,7 @@ impl Screen for Reader {
             self.koreader_checked(result, cx);
         }
         self.receive_overlays(cx);
+        self.update_narration(cx);
         let before_rtl = self.is_rtl();
         self.receive_language();
         if self.is_rtl() != before_rtl {

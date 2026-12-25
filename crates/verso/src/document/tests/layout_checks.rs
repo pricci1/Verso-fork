@@ -175,6 +175,12 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
         if p.0.contains("/DocFragment[4]/")),
         "lookup must not deliver a stale reply or end the preview"
     );
+    use crate::document::thread::{ReadAlongQuery, ReadAlongResult};
+    worker.send(Command::ReadAlong { generation: 5, id: 3, query: ReadAlongQuery::PageStart(3) });
+    assert!(matches!(
+        until(&|r| matches!(r, Reply::ReadAlong { id: 3, .. })).as_slice(),
+        [Reply::ReadAlong { generation: 5, result: ReadAlongResult::PageStart(None), .. }]
+    ));
     worker.send(Command::Page { generation: 5, number: 3, part: 0, dark: false, prefetch: false });
     let mut replies = until(&|r| matches!(r, Reply::Page(p) if p.number == 3));
     let turned = replies.pop();

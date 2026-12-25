@@ -165,6 +165,7 @@ pub struct Reader {
     sync_details: crate::sync::Details,
     overlay_detection: Option<readalong::Detection>,
     readalong: Option<crate::readalong::overlays::Overlays>,
+    narration: readalong::Narration,
     /// When to open the dictionaries' indexes in the background: a moment
     /// after the first page is on screen, once per open book.
     dictionary_prepare_at: Option<Instant>,
@@ -529,6 +530,7 @@ impl Reader {
             sync_details: crate::sync::Details::default(),
             overlay_detection: None,
             readalong: None,
+            narration: readalong::Narration::default(),
             dictionary_prepare_at: None,
             search: Session::default(),
             search_bar: None,

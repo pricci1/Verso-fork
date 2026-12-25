@@ -274,6 +274,37 @@ unsafe extern "C" {
         buf: *mut c_char,
         len: c_int,
     ) -> c_int;
+    pub fn verso_cre_normalize_position(
+        doc: *mut VersoCreDoc,
+        pos: *const c_char,
+        buf: *mut c_char,
+        len: c_int,
+    ) -> c_int;
+    pub fn verso_cre_range_text(
+        doc: *mut VersoCreDoc,
+        start: *const c_char,
+        end: *const c_char,
+        buf: *mut c_char,
+        len: c_int,
+    ) -> c_int;
+    pub fn verso_cre_next_visible_char(
+        doc: *mut VersoCreDoc,
+        pos: *const c_char,
+        buf: *mut c_char,
+        len: c_int,
+    ) -> c_int;
+    pub fn verso_cre_compare_positions(doc: *mut VersoCreDoc, left: *const c_char, right: *const c_char) -> c_int;
+    pub fn verso_cre_position_page(doc: *mut VersoCreDoc, pos: *const c_char) -> c_int;
+    pub fn verso_cre_page_start(doc: *mut VersoCreDoc, page: c_int, buf: *mut c_char, len: c_int) -> c_int;
+    pub fn verso_cre_passage_rects(
+        doc: *mut VersoCreDoc,
+        page: c_int,
+        start: *const c_char,
+        end: *const c_char,
+        rects: *mut VersoCreRect,
+        lines: *mut VersoCreLine,
+        capacity: c_int,
+    ) -> c_int;
     pub fn verso_cre_page_info(
         doc: *mut VersoCreDoc,
         skip_pos: *const c_char,

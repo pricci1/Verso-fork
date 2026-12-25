@@ -27,8 +27,10 @@
 //! tell pages cached with the old paint apart.
 //! Text previews (`Command::Layout` with `preview`) use crengine's partial
 //! layout where the book allows it; the next full layout ends it, and any other
-//! command that needs the page layout gets that full layout first; DOM-only
-//! fragment lookup is independent of it. A prefetched page
+//! command that needs the page layout usually gets that full layout first.
+//! Read along is exempt: its DOM requests (fragment, normalize, range text,
+//! next character, compare) run in the preview, and its page requests reply
+//! unavailable until the full layout lands, without ending it. A prefetched page
 //! yields to a turn queued behind it (dropped; the reader asks again) and
 //! to a `Close`, `Layout`, `Contrast`, `Hinting`, `Hide`, `Position` or `Panel` (a
 //! long-press's panel query) waiting behind the prefetches, and to what
@@ -50,7 +52,8 @@ use super::pdf::{self, PdfDocument, PdfView};
 use super::prelayout::{self, Job, Runner};
 use super::{
     CreDocument, CreEngine, Document, FontFace, FontHinting, Layout, Link, Metadata, Opening, PageMap, Paths, Position,
-    SearchBatch, SearchStatus, Selection, SelectionQuery, TextLine, TextShaping, TocEntry, Typography, ViewerImage,
+    SearchBatch, SearchStatus, Selection, SelectionQuery, TextLine, TextRange, TextShaping, TocEntry, Typography,
+    ViewerImage,
 };
 use crate::annotations::{Annotation, Color as MarkColor, Kind, Style};
 use crate::geom::{Point, Rect};
@@ -59,6 +62,7 @@ use crate::library::format::BookFormat;
 use crate::lock::MutexExt;
 use crate::page_layout::PageLayout;
 use crate::platform::Waker;
+use crate::readalong::overlays::Clip;
 use anyhow::Result;
 pub use paint::{
     ImageRequest, LinkRequest, LocateRequest, OpeningRequest, Page, Paint, PanelRequest, Resolved, SearchRequest,
@@ -90,6 +94,53 @@ pub const OPENING_CHARS: usize = 80;
 const SEARCH_PROGRESS: Duration = Duration::from_millis(300);
 /// In `Command::Page`, the last part of the page, whatever its part count.
 pub const LAST_PART: usize = usize::MAX;
+
+type PassageRects = Vec<(Rect, Option<TextLine>)>;
+
+/// Each request has a matching typed result and shares the book generation
+/// and request ID in the surrounding Command and Reply.
+#[allow(dead_code)] // Playback sends the rest.
+pub enum ReadAlongQuery {
+    Normalize(Position),
+    RangeText(TextRange),
+    NextChar(Position),
+    Compare(Position, Position),
+    PositionPage(Position),
+    PageStart(usize),
+    PassageRects { page: usize, range: TextRange },
+    Resolve { clip: Clip, next: Option<Clip> },
+}
+
+#[allow(dead_code)] // Playback reads the rest.
+pub enum ReadAlongResult {
+    Normalize(Option<Position>),
+    RangeText(Option<String>),
+    NextChar(Option<Position>),
+    Compare(Option<std::cmp::Ordering>),
+    PositionPage(Option<usize>),
+    PageStart(Option<Position>),
+    PassageRects(Option<PassageRects>),
+    Resolve(Option<TextRange>),
+}
+
+impl ReadAlongQuery {
+    fn run(self, doc: &CreDocument) -> ReadAlongResult {
+        use ReadAlongResult as Result;
+        match self {
+            Self::Normalize(p) => Result::Normalize(doc.normalize_position(&p)),
+            Self::RangeText(r) => Result::RangeText(doc.range_text(&r)),
+            Self::NextChar(p) => Result::NextChar(doc.next_visible_char(&p)),
+            Self::Compare(a, b) => Result::Compare(doc.compare_positions(&a, &b)),
+            // The shim checks partial mode before touching page layout.
+            Self::PositionPage(p) => Result::PositionPage(doc.position_page(&p)),
+            Self::PageStart(p) => Result::PageStart(doc.page_start(p)),
+            Self::PassageRects { page, range } => Result::PassageRects(doc.passage_rects(page, &range)),
+            Self::Resolve { clip, next } => {
+                Result::Resolve(crate::readalong::resolver::resolve(doc, &clip, next.as_slice()))
+            }
+        }
+    }
+}
 
 /// Contents whose pages are still being worked out after the first page.
 struct ContentsTask {
@@ -147,6 +198,11 @@ pub enum Command {
         id: u64,
         spine_index: usize,
         fragment: String,
+    },
+    ReadAlong {
+        generation: u64,
+        id: u64,
+        query: ReadAlongQuery,
     },
     /// Decodes an image for the viewer; replies with `Reply::Image`.
     Image(ImageRequest),
@@ -271,6 +327,11 @@ pub enum Reply {
         generation: u64,
         id: u64,
         position: Option<Position>,
+    },
+    ReadAlong {
+        generation: u64,
+        id: u64,
+        result: ReadAlongResult,
     },
     Image {
         request: ImageRequest,
@@ -874,6 +935,14 @@ impl EngineLoop {
                 {
                     let position = d.fragment_position(spine_index, &fragment);
                     self.out.send(Reply::FragmentPosition { generation, id, position });
+                }
+            }
+            Command::ReadAlong { generation, id, query } => {
+                if generation == self.generation
+                    && let Some(Book::Cre(d)) = &self.doc
+                {
+                    let result = query.run(d);
+                    self.out.send(Reply::ReadAlong { generation, id, result });
                 }
             }
             Command::Image(request) => {

@@ -138,23 +138,35 @@ pub(super) fn page(
 }
 
 /// On a crowded page (Advanced on a 6" Kindle), shrink the gaps in
-/// proportion, keeping the controls and their touch targets intact.
+/// proportion, keeping the controls and their touch targets intact. A link
+/// row has padding of its own, so the next row may sit against it, as inside
+/// a section; other rows keep 1 mm below them. Under a row that ends in a
+/// control, a switch keeps what its touch target reaches above it.
 fn fit_gaps(t: &Theme, rows: &mut [Placed], bottom: i32) {
     let Some(last) = rows.last() else { return };
     let overflow = last.rect.bottom() - bottom;
     if overflow <= 0 {
         return;
     }
-    let spare = |gap: i32| (gap - t.mm(1.0)).max(0);
-    let available: i32 = rows.windows(2).map(|r| spare(r[1].rect.y - r[0].rect.bottom())).sum();
+    let spare = |above: &Placed, row: &Placed| {
+        let floor = if above.note.h > 0 {
+            t.mm(1.0)
+        } else {
+            let padded = above.label == Rect::default();
+            let reach = if row.control.h > 0 { row.rect.y - (row.control.center().y - t.target / 2) } else { 0 };
+            reach.max(if padded { 0 } else { t.mm(1.0) })
+        };
+        (row.rect.y - above.rect.bottom() - floor).max(0)
+    };
+    let available: i32 = rows.windows(2).map(|r| spare(&r[0], &r[1])).sum();
     if available < overflow {
         return;
     }
-    let mut previous = rows[0].rect.bottom();
+    let mut previous = rows[0];
     let mut total = 0;
     for row in &mut rows[1..] {
-        total += spare(row.rect.y - previous);
-        previous = row.rect.bottom();
+        total += spare(&previous, row);
+        previous = *row;
         *row = row.moved(0, -(total * overflow / available));
     }
 }

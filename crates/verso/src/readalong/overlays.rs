@@ -31,7 +31,7 @@ impl std::fmt::Display for DeclaredOverlay {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Clip {
     pub text_path: String,
     pub text_fragment: String,

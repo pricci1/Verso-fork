@@ -1,7 +1,7 @@
 //! Settings → Reading: links to Text, Page layout, Page numbers, Tap zones,
-//! Highlights and Progress sync, the page buttons (on Kindles with buttons)
-//! and KOReader's progress; plus the Page numbers, Tap zones and Highlights
-//! pages.
+//! Highlights, Read along and Progress sync, the page buttons (on Kindles with
+//! buttons) and KOReader's progress; plus the Page numbers, Tap zones,
+//! Highlights and Read along pages.
 use std::borrow::Cow;
 
 use crate::annotations::{Color, Style};
@@ -11,7 +11,7 @@ use crate::i18n::L10n;
 use crate::page_layout::PageNumbers;
 use crate::screens::format::{color_name, style_name};
 use crate::screens::{Action, EventCx};
-use crate::store::{Settings, Store, TapZones};
+use crate::store::{NarrationMark, Settings, Store, TapZones};
 use crate::ui::gesture::Gesture;
 use crate::ui::theme::{INK2, Theme};
 use crate::ui::widget::DrawCx;
@@ -108,6 +108,9 @@ impl Page for ReadingPage {
             Row::link("highlights", PageId::Highlights.title(l10n))
                 .value(PageId::Highlights.summary(store))
                 .opens(PageId::Highlights),
+            Row::link("read_along", PageId::ReadAlong.title(l10n))
+                .value(PageId::ReadAlong.summary(store))
+                .opens(PageId::ReadAlong),
             Row::link("progress_sync", PageId::ProgressSync.title(l10n))
                 .value(PageId::ProgressSync.summary(store))
                 .keywords(l10n.keywords("reading-kw-sync"))
@@ -162,6 +165,9 @@ impl Page for ReadingPage {
             }
             ("highlights", RowEvent::Tap) => {
                 return Action::Push(PageId::Highlights.open(cx.theme, cx.screen, &self.env));
+            }
+            ("read_along", RowEvent::Tap) => {
+                return Action::Push(PageId::ReadAlong.open(cx.theme, cx.screen, &self.env));
             }
             ("progress_sync", RowEvent::Tap) => {
                 return Action::Push(PageId::ProgressSync.open(cx.theme, cx.screen, &self.env));
@@ -464,6 +470,48 @@ impl Page for TapZonesPage {
 /// Whether highlights show their colours: only colour screens pick one.
 pub(super) fn colour_screen(store: &Store) -> bool {
     store.color_mode() == crate::gfx::ColorMode::Color32
+}
+
+fn narration_mark_names(l10n: L10n) -> [Cow<'static, str>; 3] {
+    [l10n.t("readalong-mark-margin"), l10n.t("readalong-mark-underline"), l10n.t("switch-off")]
+}
+
+fn narration_mark_index(mark: NarrationMark) -> usize {
+    NarrationMark::ALL.iter().position(|&m| m == mark).unwrap_or(0)
+}
+
+pub(super) fn read_along_summary(s: &Settings, l10n: L10n) -> String {
+    narration_mark_names(l10n)[narration_mark_index(s.narration_mark)].to_string()
+}
+
+/// Settings → Reading → Read along: how the narrated passage is marked.
+pub(super) struct ReadAlongPage(pub Store);
+
+impl Page for ReadAlongPage {
+    fn id(&self) -> PageId {
+        PageId::ReadAlong
+    }
+
+    fn sections(&self) -> Vec<Section> {
+        let l10n = self.0.l10n();
+        let mark = self.0.settings().narration_mark;
+        vec![Section::new(vec![
+            Row::choice(
+                "narration_mark",
+                l10n.t("readalong-mark"),
+                narration_mark_names(l10n),
+                Some(narration_mark_index(mark)),
+            )
+            .keywords(l10n.keywords("readalong-kw-mark")),
+        ])]
+    }
+
+    fn on_row(&mut self, id: RowId, event: RowEvent, cx: &mut EventCx) -> Action {
+        if let ("narration_mark", RowEvent::Choose(i)) = (id, event) {
+            save(&self.0, cx, "settings-what-narration-mark", |s| s.narration_mark = NarrationMark::ALL[i]);
+        }
+        Action::None
+    }
 }
 
 /// What Highlight saves with: "Underline · Blue", or the style alone where
