@@ -55,7 +55,6 @@ pub trait Adapter {
     /// Lets the track go; `status` reports `Idle` once the file is free.
     fn stop(&mut self) -> Result<()>;
     fn status(&mut self) -> Status;
-    #[allow(dead_code)] // Speed controls come with the saved place.
     fn set_speed(&mut self, speed: f64) -> Result<()>;
     fn supports_speed(&self) -> bool;
     /// Ends the session, waiting a bounded time for the player to go.

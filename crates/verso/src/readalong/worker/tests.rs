@@ -29,6 +29,7 @@ fn plays_the_fixture_across_its_two_files_and_leaves_none_behind() {
     let (player_clock, files_cache) = (clock.clone(), cache.clone());
     let session = Session::with(
         overlays,
+        1.0,
         Waker::new(|| {}),
         move || Box::new(Scripted::new(player_clock.clone())),
         move || Box::new(Extractor::new(book, files_cache)),
@@ -40,12 +41,22 @@ fn plays_the_fixture_across_its_two_files_and_leaves_none_behind() {
         session.send(Request::Poll);
     };
     assert_eq!(session.update().status.book.chapter_count, 2);
+    // Before any start, for the bar's speed controls.
+    wait(&session, "the player's speed support", |u| u.status.speed == Some(1.0));
 
     session.send(Request::Start(0));
     // The second passage starts 0.6 s into the first file.
     session.send(Request::Crossings { passage: 1, times: vec![0.9] });
     let update = wait(&session, "the first clip", |u| u.status.state == State::Playing);
     assert_eq!((update.status.clip, files()), (Some(0), 1));
+    // With nothing watching the time, movement isn't sent but can be read.
+    scripted::advance(&clock, 0.25);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while session.current().status.position != Some(0.25) {
+        assert!(Instant::now() < deadline, "the position wasn't polled");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(session.update().status.position, Some(0.0));
     play(0.6);
     let update = wait(&session, "the second clip", |u| u.status.clip == Some(1));
     assert_eq!(update.crossed, 0);
@@ -81,6 +92,7 @@ fn sleep_does_not_revive_narration_that_an_error_ended() {
     let files = moved.clone();
     let session = Session::with(
         overlays,
+        1.0,
         Waker::new(|| {}),
         || Box::new(Scripted::new(Default::default())),
         move || Box::new(Extractor::new(files, cache)),

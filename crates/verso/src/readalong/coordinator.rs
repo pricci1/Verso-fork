@@ -1,6 +1,6 @@
 //! The playback state machine, ported from KOReadalong's
-//! `playbackcoordinator.lua`: start, pause, seek, the handoff between audio
-//! files and the end of the book. It knows audio time and clips only; finding
+//! `playbackcoordinator.lua`: start, resume, pause, seek, speed, the handoff
+//! between audio files and the end of the book. It knows audio time and clips only; finding
 //! text and pages is the reader's and `verso-book`'s work.
 
 use super::overlays::Overlays;
@@ -83,6 +83,7 @@ pub struct Coordinator {
     releasing: bool,
     error: Option<String>,
     errors: u64,
+    speed: f64,
 }
 
 impl Coordinator {
@@ -102,6 +103,7 @@ impl Coordinator {
             releasing: false,
             error: None,
             errors: 0,
+            speed: 1.0,
         }
     }
 
@@ -119,7 +121,7 @@ impl Coordinator {
             position: self.position,
             duration: self.duration,
             book: timeline.book_progress(path, position),
-            speed: self.player.supports_speed().then_some(1.0),
+            speed: self.player.supports_speed().then_some(self.speed),
             error: self.error.clone(),
             errors: self.errors,
         }
@@ -130,6 +132,31 @@ impl Coordinator {
         matches!(self.state, State::Loading | State::Playing | State::Paused | State::Stopping) || self.releasing
     }
 
+    /// Resume: plays clip `index` from `position` when nothing is loaded. A
+    /// position outside the clip starts at its beginning.
+    pub fn resume_at(&mut self, index: usize, position: f64) -> Result<()> {
+        if !matches!(self.state, State::Idle | State::Ended) {
+            bail!("narration is already going");
+        }
+        if index >= self.overlays.timeline.clips.len() {
+            bail!("no such clip");
+        }
+        self.error = None;
+        self.load(index, Some(position));
+        Ok(())
+    }
+
+    /// Takes effect now on a loaded track, and on every later one.
+    pub fn set_speed(&mut self, speed: f64) {
+        self.speed = speed;
+        if matches!(self.state, State::Loading | State::Playing | State::Paused)
+            && self.resource.is_some()
+            && let Err(e) = self.player.set_speed(speed)
+        {
+            self.fail(format!("unable to change playback speed: {e:#}"), false);
+        }
+    }
+
     /// Plays from the start of clip `index`: Start here when idle, Read from
     /// here also while playing or paused.
     pub fn start(&mut self, index: usize) -> Result<()> {
@@ -137,7 +164,7 @@ impl Coordinator {
         match self.state {
             State::Idle | State::Ended => {
                 self.error = None;
-                self.load(index);
+                self.load(index, None);
             }
             State::Playing | State::Paused => {
                 if self.resource.as_ref().is_some_and(|r| r.audio_path == clip.audio_path) {
@@ -270,9 +297,10 @@ impl Coordinator {
         }
     }
 
-    fn load(&mut self, index: usize) {
+    fn load(&mut self, index: usize, at: Option<f64>) {
         let clip = &self.overlays.timeline.clips[index];
-        let (audio_path, start) = (clip.audio_path.clone(), clip.clip_begin);
+        let start = at.filter(|t| (clip.clip_begin..clip.clip_end).contains(t)).unwrap_or(clip.clip_begin);
+        let audio_path = clip.audio_path.clone();
         self.cursor = index;
         self.clip = None;
         self.start = start;
@@ -284,7 +312,7 @@ impl Coordinator {
             Err(failure) => return self.fail(failure.message, failure.recoverable),
         };
         self.resource = Some(Resource { audio_path, file: file.clone() });
-        if let Err(e) = self.player.open(&file, start, false, 1.0) {
+        if let Err(e) = self.player.open(&file, start, false, self.speed) {
             self.fail(format!("{e:#}"), false);
         }
     }
@@ -347,7 +375,7 @@ impl Coordinator {
             return self.fail_after_stop(format!("unable to remove stopped audio: {e:#}"));
         }
         match self.pending.take() {
-            Some(Then::Play(index)) => self.load(index),
+            Some(Then::Play(index)) => self.load(index, None),
             Some(Then::End) => self.state = State::Ended,
             Some(Then::Idle) | None => self.state = State::Idle,
         }

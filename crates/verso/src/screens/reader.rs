@@ -407,6 +407,7 @@ impl Reader {
         self.rereading = saved.finished && saved.rereading;
         self.did_not_finish = saved.did_not_finish && !saved.finished;
         self.stats_saved = saved.stats.clone().unwrap_or_default();
+        self.load_narration(saved.readalong.as_ref());
         self.persistence.stats_title(crate::stats::Title::of(&book));
         self.annotations.service =
             Some(crate::annotations::worker::Worker::new(self.store.clone(), book, self.worker.waker(), check));

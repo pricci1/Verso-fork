@@ -7,8 +7,10 @@ use crate::document::thread::{Passage, ReadAlongQuery, ReadAlongResult};
 use crate::readalong::coordinator::{State, Status};
 use crate::readalong::crossing::Pages;
 use crate::readalong::overlays::{Clip, Overlays};
+use crate::readalong::place::{Narration, Place};
 use crate::readalong::timeline::Timeline;
 use crate::readalong::worker::{Request, Session, Update};
+use crate::screens::reader::narration_bar::BarEvent;
 use std::sync::mpsc;
 
 /// What the reader last asked `verso-book` for.
@@ -38,6 +40,8 @@ struct Book {
     query: u64,
     /// The rectangles redrawn without a page refresh.
     marked: Vec<Rect>,
+    /// The worker's playback period.
+    period: u64,
 }
 
 impl Book {
@@ -73,6 +77,7 @@ impl Book {
             sent: Vec::new(),
             query: 0,
             marked: Vec::new(),
+            period: 0,
         }
     }
 
@@ -89,9 +94,29 @@ impl Book {
             self.answered = id;
             self.sent.push(request);
         }
-        let update = Update { status: self.status.clone(), crossed: self.crossed, done: self.answered };
+        let update = self.update();
+        self.r.narration.book.session.as_ref().unwrap().set_current(update.clone());
         self.updates.send(update).unwrap();
         self.event(|r, cx| r.update_narration(cx));
+    }
+
+    fn update(&self) -> Update {
+        Update { status: self.status.clone(), crossed: self.crossed, done: self.answered, period: self.period }
+    }
+
+    fn bar(&mut self, event: BarEvent) {
+        self.event(|r, cx| r.on_narration_bar(event, cx));
+    }
+
+    /// The book's record, once the position writer has caught up.
+    fn record(&mut self) -> Option<Narration> {
+        self.r.persistence.flush().unwrap();
+        self.r.store.book(&self.r.id).readalong
+    }
+
+    /// The saved place's clip and time.
+    fn place(&mut self) -> Option<(usize, f64)> {
+        self.record()?.place.map(|p| (p.clip, p.audio_time))
     }
 
     fn play(&mut self, state: State, clip: Option<usize>, crossed: usize) {
@@ -161,6 +186,10 @@ impl Book {
 
     fn browsing(&self) -> bool {
         self.r.narration.book.browsing
+    }
+
+    fn bar_open(&mut self) {
+        self.event(|r, cx| r.open_narration_bar(cx));
     }
 }
 
@@ -408,4 +437,117 @@ fn read_from_here_is_offered_on_the_card_and_passage_bar_of_a_narrated_book() {
     let Overlay::Lookup(lookup) = &book.r.overlay else { panic!("no card") };
     assert_eq!(lookup.read_from_here_rect(), None);
     remove_store("narration-from-here");
+}
+
+#[test]
+fn a_confirmed_place_is_saved_paused_when_due_and_at_barriers() {
+    remove_store("narration-place");
+    let mut book = Book::new("narration-place");
+    book.status.position = Some(0.25);
+    book.play(State::Playing, Some(0), 0);
+    assert_eq!(book.place(), None, "not before the passage is read");
+    assert_eq!(book.asked(), [Asked::Passage(0)]);
+    book.passage(0, &[]);
+    assert_eq!(book.place(), Some((0, 0.25)));
+    let place = book.record().unwrap().place.unwrap();
+    assert_eq!(place.xpointers, [Position("a".into()), Position("b".into())]);
+
+    // Playing, not before it's due.
+    book.status.position = Some(0.5);
+    book.report();
+    assert_eq!(book.place(), Some((0, 0.25)));
+    book.period = 1;
+    book.report();
+    assert_eq!(book.place(), Some((0, 0.5)));
+    book.status.position = Some(0.75);
+    book.play(State::Paused, Some(0), 0);
+    assert_eq!(book.place(), Some((0, 0.75)));
+    book.play(State::Playing, Some(0), 0);
+
+    // With the bar folded nothing reports the time: sleep reads the player.
+    book.status.position = Some(0.9);
+    book.r.narration.book.session.as_ref().unwrap().set_current(book.update());
+    book.r.on_sleep();
+    assert_eq!(book.place(), Some((0, 0.9)));
+    // What was sent before sleep doesn't come back over it.
+    book.status.position = Some(0.1);
+    book.updates.send(book.update()).unwrap();
+    book.event(|r, cx| r.update_narration(cx));
+    assert_eq!(book.place(), Some((0, 0.9)));
+    remove_store("narration-place");
+}
+
+#[test]
+fn stop_start_over_and_the_end_clear_the_place_and_keep_the_speed() {
+    remove_store("narration-clear");
+    let mut book = Book::new("narration-clear");
+    book.status.position = Some(0.25);
+    book.narrate(0, 100);
+    book.event(|r, cx| r.open_narration_bar(cx));
+    book.bar(BarEvent::Faster);
+    book.bar(BarEvent::Faster);
+    book.report();
+    assert!(book.sent.iter().any(|r| matches!(r, Request::Speed(s) if *s == 1.2)), "{:?}", book.sent);
+    let narration = book.record().unwrap();
+    assert_eq!((narration.place.map(|p| p.clip), narration.speed), (Some(0), Some(1.2)));
+
+    book.bar(BarEvent::Stop);
+    // Still playing as far as the reader has heard.
+    book.updates.send(book.update()).unwrap();
+    book.event(|r, cx| r.update_narration(cx));
+    assert_eq!(book.record(), Some(Narration { place: None, speed: Some(1.2) }));
+
+    book.report();
+    book.play(State::Paused, Some(0), 0);
+    assert_eq!(book.place(), Some((0, 0.25)));
+    book.play(State::Idle, None, 0);
+    book.asked();
+    book.bar(BarEvent::StartOver);
+    assert_eq!(book.asked(), [Asked::FindOnPage(0)]);
+    book.reply(ReadAlongResult::Found(Some(1)));
+    assert_eq!(book.place(), None);
+    book.report();
+    assert!(matches!(book.sent.last(), Some(Request::Start(1))), "{:?}", book.sent);
+
+    book.status.position = Some(1.5);
+    book.play(State::Paused, Some(1), 0);
+    book.asked();
+    book.passage(0, &[]);
+    assert_eq!(book.place(), Some((1, 1.5)));
+    book.play(State::Ended, None, 0);
+    assert_eq!(book.record(), Some(Narration { place: None, speed: Some(1.2) }));
+    book.bar(BarEvent::ResetSpeed);
+    assert_eq!(book.record(), None);
+    remove_store("narration-clear");
+}
+
+#[test]
+fn resume_checks_the_saved_text_and_falls_back_to_start_here() {
+    let mut book = Book::new("narration-resume");
+    let overlays = book.r.narration.book.overlays.clone().unwrap();
+    let range = |start: &str| TextRange { start: Position(start.into()), end: Position("b".into()) };
+    let place = |start: &str| Place::new(&overlays, 2, &range(start), 3.0);
+
+    book.r.narration.book.saved = place("a");
+    book.bar_open();
+    book.bar(BarEvent::Resume);
+    assert_eq!(book.asked(), [Asked::Passage(2)]);
+    book.passage(0, &[]);
+    book.report();
+    assert!(book.sent.iter().any(|r| matches!(r, Request::ResumeAt(2, t) if *t == 3.0)), "{:?}", book.sent);
+
+    // The passage's text moved under the same clips.
+    book.r.narration.book.saved = place("x");
+    book.bar(BarEvent::Resume);
+    assert_eq!(book.asked(), [Asked::Passage(2)]);
+    book.passage(0, &[]);
+    assert!(book.r.narration.book.saved.is_none());
+    assert_eq!(book.asked(), [Asked::FindOnPage(0)]);
+
+    // The clips changed: not even the passage is read.
+    book.r.narration.book.saved = place("a").map(|p| Place { content_hash: "other".into(), ..p });
+    book.bar(BarEvent::Resume);
+    assert!(book.r.narration.book.saved.is_none());
+    assert_eq!(book.asked(), [Asked::FindOnPage(0)]);
+    remove_store("narration-resume");
 }

@@ -88,6 +88,9 @@ pub struct BookState {
     /// How a PDF is shown, with its computed crop; None for books.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pdf: Option<crate::document::pdf::PdfView>,
+    /// Read along's saved listening place and speed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readalong: Option<crate::readalong::place::Narration>,
 }
 #[derive(Clone)]
 pub struct Store {

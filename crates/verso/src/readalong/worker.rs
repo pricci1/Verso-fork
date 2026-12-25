@@ -1,13 +1,15 @@
 //! `verso-readalong`: the thread that owns the coordinator, and through it the
 //! player and the extracted files. It is started for a narrated book at the
 //! first request, polls the player about every 180 ms while narration is
-//! active, and wakes the UI only when something shown changes. Dropping the
+//! active, and wakes the UI only when something shown changes, and every
+//! `SAVE_EVERY` while playing, for the reader to save the place. Dropping the
 //! `Session` stops narration and removes the files; `join_all` waits for that
 //! before the app exits.
 
 use super::coordinator::{Coordinator, Files, State, Status};
 use super::extract::Extractor;
 use super::overlays::Overlays;
+use super::place::SAVE_EVERY;
 use crate::platform::Waker;
 use crate::platform::audio::Adapter;
 use std::cell::{Cell, RefCell};
@@ -15,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(180);
 
@@ -25,6 +27,9 @@ static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 pub enum Request {
     /// Start here and Read from here: play from this clip.
     Start(usize),
+    /// Resume: play this clip from this time in its audio.
+    ResumeAt(usize, f64),
+    Speed(f64),
     Pause,
     Resume,
     Seek(f64),
@@ -51,6 +56,8 @@ pub struct Update {
     pub crossed: usize,
     /// The last request handled.
     pub done: u64,
+    /// Counts the `SAVE_EVERY` periods of playback: the place is due again.
+    pub period: u64,
 }
 
 pub struct Session {
@@ -58,30 +65,44 @@ pub struct Session {
     updates: mpsc::Receiver<Update>,
     sent: Cell<u64>,
     latest: RefCell<Update>,
+    /// The player as last polled, sent or not.
+    current: Arc<Mutex<Update>>,
 }
 
 impl Session {
-    pub fn new(book: PathBuf, cache: PathBuf, overlays: Arc<Overlays>, waker: Waker) -> std::io::Result<Self> {
-        Self::with(overlays, waker, crate::platform::audio::open, move || Box::new(Extractor::new(book, cache)))
+    pub fn new(
+        book: PathBuf,
+        cache: PathBuf,
+        overlays: Arc<Overlays>,
+        speed: f64,
+        waker: Waker,
+    ) -> std::io::Result<Self> {
+        let files = move || Box::new(Extractor::new(book, cache)) as Box<dyn Files>;
+        Self::with(overlays, speed, waker, crate::platform::audio::open, files)
     }
 
     fn with(
         overlays: Arc<Overlays>,
+        speed: f64,
         waker: Waker,
         player: impl Fn() -> Box<dyn Adapter> + Send + 'static,
         files: impl FnOnce() -> Box<dyn Files> + Send + 'static,
     ) -> std::io::Result<Self> {
         let (requests, received) = mpsc::channel();
         let (send, updates) = mpsc::channel();
-        let idle = idle(&overlays);
+        let idle = idle(&overlays, None);
+        let current = Arc::new(Mutex::new(idle.clone()));
+        let published = current.clone();
         let thread = std::thread::Builder::new()
             .name("verso-readalong".into())
-            .spawn(move || run(overlays, received, send, waker, player, files()))?;
+            .spawn(move || run(overlays, speed, received, send, published, waker, player, files()))?;
         let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
         threads.retain(|t| !t.is_finished());
         threads.push(thread);
         log::info!("read-along: playback thread started");
-        Ok(Self { requests, updates, sent: Cell::new(0), latest: RefCell::new(idle) })
+        // Request 1 is the player's answer about speed, which `run` gives
+        // unasked: the session is pending until then.
+        Ok(Self { requests, updates, sent: Cell::new(1), latest: RefCell::new(idle), current })
     }
 
     pub fn send(&self, request: Request) {
@@ -100,6 +121,17 @@ impl Session {
         latest.clone()
     }
 
+    /// Where the player is now, without waiting: up to a poll old.
+    pub fn current(&self) -> Update {
+        self.current.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The ID of the last request sent; an update whose `done` has reached it
+    /// reflects that request.
+    pub fn sent(&self) -> u64 {
+        self.sent.get()
+    }
+
     /// A request hasn't been answered yet.
     pub fn pending(&self) -> bool {
         self.update().done < self.sent.get()
@@ -113,7 +145,14 @@ impl Session {
     pub fn stub() -> (Self, mpsc::Receiver<(u64, Request)>, mpsc::Sender<Update>) {
         let (requests, received) = mpsc::channel();
         let (send, updates) = mpsc::channel();
-        (Self { requests, updates, sent: Cell::new(0), latest: RefCell::default() }, received, send)
+        let session =
+            Self { requests, updates, sent: Cell::new(0), latest: RefCell::default(), current: Default::default() };
+        (session, received, send)
+    }
+
+    /// What `current` answers from here on.
+    pub fn set_current(&self, update: Update) {
+        *self.current.lock().unwrap() = update;
     }
 }
 
@@ -126,15 +165,18 @@ pub fn join_all() {
 }
 
 /// Before the first start, only the book's totals are known.
-fn idle(overlays: &Overlays) -> Update {
-    let status = Status { book: overlays.timeline.book_progress("", 0.0), ..Status::default() };
+fn idle(overlays: &Overlays, speed: Option<f64>) -> Update {
+    let status = Status { book: overlays.timeline.book_progress("", 0.0), speed, ..Status::default() };
     Update { status, ..Update::default() }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     overlays: Arc<Overlays>,
+    mut speed: f64,
     requests: mpsc::Receiver<(u64, Request)>,
     updates: mpsc::Sender<Update>,
+    current: Arc<Mutex<Update>>,
     waker: Waker,
     player: impl Fn() -> Box<dyn Adapter>,
     files: Box<dyn Files>,
@@ -146,8 +188,15 @@ fn run(
     let mut failed: Option<Status> = None;
     let mut crossings: (usize, Vec<f64>) = (usize::MAX, Vec::new());
     let mut watch = false;
-    let mut sent = idle(&overlays);
-    let mut done = 0;
+    let supports_speed = player().supports_speed();
+    let mut sent = Update { done: 1, ..idle(&overlays, supports_speed.then_some(speed)) };
+    current.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&sent);
+    if updates.send(sent.clone()).is_err() {
+        return;
+    }
+    waker.wake();
+    let mut saved = Instant::now();
+    let (mut done, mut period) = (1, 0);
     loop {
         let received = if coordinator.as_ref().is_some_and(Coordinator::active) {
             match requests.recv_timeout(POLL) {
@@ -163,19 +212,33 @@ fn run(
         };
         if let Some((id, request)) = received {
             done = id;
+            if matches!(request, Request::Start(_) | Request::ResumeAt(..))
+                && coordinator.is_none()
+                && failed.is_none()
+                && let Some(files) = files.take()
+            {
+                let mut new = Coordinator::new(overlays.clone(), player(), files);
+                new.set_speed(speed);
+                coordinator = Some(new);
+            }
             match request {
                 Request::Start(index) => {
-                    if coordinator.is_none()
-                        && failed.is_none()
-                        && let Some(files) = files.take()
-                    {
-                        coordinator = Some(Coordinator::new(overlays.clone(), player(), files));
-                    }
                     if let Some(c) = &mut coordinator
                         && let Err(e) = c.start(index)
                     {
                         log::info!("read-along: {e:#}");
                     }
+                }
+                Request::ResumeAt(index, position) => {
+                    if let Some(c) = &mut coordinator
+                        && let Err(e) = c.resume_at(index, position)
+                    {
+                        log::info!("read-along: {e:#}");
+                    }
+                }
+                Request::Speed(to) => {
+                    speed = to;
+                    coordinator.iter_mut().for_each(|c| c.set_speed(to));
                 }
                 Request::Pause => coordinator.iter_mut().for_each(Coordinator::pause),
                 Request::Resume => coordinator.iter_mut().for_each(Coordinator::resume),
@@ -199,13 +262,18 @@ fn run(
             .as_ref()
             .map(Coordinator::status)
             .or_else(|| failed.clone())
-            .unwrap_or_else(|| idle(&overlays).status);
+            .unwrap_or_else(|| idle(&overlays, supports_speed.then_some(speed)).status);
         let crossed = status
             .clip
             .filter(|&clip| overlays.timeline.passage(clip) == crossings.0)
             .and(status.position)
             .map_or(0, |position| crossings.1.partition_point(|&t| t <= position));
-        let update = Update { status, crossed, done };
+        if status.state == State::Playing && saved.elapsed() >= SAVE_EVERY {
+            saved = Instant::now();
+            period += 1;
+        }
+        let update = Update { status, crossed, done, period };
+        current.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&update);
         if (sent.status.state, sent.status.clip) != (update.status.state, update.status.clip) {
             log::debug!("read-along: {:?}, clip {:?}", update.status.state, update.status.clip);
         }
@@ -226,9 +294,12 @@ fn shows_change(old: &Update, new: &Update, watch: bool) -> bool {
     let (a, b) = (&old.status, &new.status);
     let second = |s: &Status| s.position.map(|p| p.floor() as i64);
     old.done != new.done
+        || old.period != new.period
         || old.crossed != new.crossed
         || (a.state, a.clip, a.errors, &a.error) != (b.state, b.clip, b.errors, &b.error)
         || (a.duration, a.speed) != (b.duration, b.speed)
+        // Paused, the position settles or seeks rarely, and is saved.
+        || b.state == State::Paused && a.position != b.position
         || watch && second(a) != second(b)
 }
 

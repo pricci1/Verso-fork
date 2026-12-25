@@ -3,11 +3,13 @@
 //! Reading statistics ride the same FIFO, best effort: a failed write is
 //! logged and retried at the next barrier, never reported. Their derived
 //! files wait until the queue is idle, after the barrier's acknowledgement.
+//! Read along's place and speed ride it too: queued changes merge into one,
+//! and a failed one is retried like a position.
 use super::{BookState, BookWrite, Store};
 use crate::stats::{Sitting, Title, store::Finish, store::Recorder};
 use crate::{
     document::Position, document::pdf::PdfView, library::language::DetectedLanguage, platform::Waker,
-    reader::speed::ReadingSpeed,
+    readalong::place::Change, reader::speed::ReadingSpeed,
 };
 use anyhow::{Context, Result};
 use std::sync::mpsc;
@@ -54,6 +56,8 @@ enum Command {
     Title(Title),
     /// A PDF's view, crop and contrast, in order with positions.
     PdfView(PdfView),
+    /// Read along's place and speed, in order with positions.
+    Narration(Change),
     Flush(mpsc::Sender<Result<()>>),
     Stop,
 }
@@ -79,6 +83,9 @@ trait Backend: Send + 'static {
     /// Nothing is queued: deferred, derived writes may run.
     fn idle(&mut self) {}
     fn pdf_view(&mut self, _view: &PdfView) -> Result<()> {
+        Ok(())
+    }
+    fn narration(&mut self, _change: &Change) -> Result<()> {
         Ok(())
     }
 }
@@ -195,6 +202,18 @@ impl Backend for StoreBackend {
         state.pdf = Some(view.clone());
         self.write(state, generation, lock)
     }
+    fn narration(&mut self, change: &Change) -> Result<()> {
+        let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
+        let old = state.readalong.clone();
+        change.apply(&mut state.readalong);
+        // Without a change the record stays byte for byte.
+        if state.readalong == old {
+            drop(lock);
+            self.cached = Some((state, generation));
+            return Ok(());
+        }
+        self.write(state, generation, lock)
+    }
     fn status(&mut self, status: Status) -> Result<()> {
         let Some((mut state, generation, lock)) = self.take_state()? else { return Ok(()) };
         let old = state.clone();
@@ -256,9 +275,14 @@ fn write_stats(backend: &mut impl Backend, failed: &mut Vec<Sitting>, sittings: 
         Err(e) => log::warn!("saving reading statistics: {e:#}"),
     }
 }
-/// Retries the failed position save and the failed status change,
+/// Retries the failed position save, status change and narration change,
 /// forgetting each once it's written. Returns the first error.
-fn retry(backend: &mut impl Backend, failed: &mut Option<Presented>, failed_status: &mut Option<Status>) -> Result<()> {
+fn retry(
+    backend: &mut impl Backend,
+    failed: &mut Option<Presented>,
+    failed_status: &mut Option<Status>,
+    failed_narration: &mut Option<Change>,
+) -> Result<()> {
     let saved = failed.as_ref().map_or(Ok(()), |p| backend.save(p));
     if saved.is_ok() {
         *failed = None;
@@ -267,18 +291,28 @@ fn retry(backend: &mut impl Backend, failed: &mut Option<Presented>, failed_stat
     if status.is_ok() {
         *failed_status = None;
     }
-    saved.and(status)
+    let narration = failed_narration.as_ref().map_or(Ok(()), |c| backend.narration(c));
+    if narration.is_ok() {
+        *failed_narration = None;
+    }
+    saved.and(status).and(narration)
 }
+/// Skips to the latest of queued page saves, and merges queued narration
+/// changes into one.
 fn coalesce(mut c: Command, rx: &mpsc::Receiver<Command>, pending: &mut Option<Command>) -> Command {
-    while matches!(c, Command::Save(_)) {
-        match rx.try_recv() {
-            Ok(next @ Command::Save(_)) => c = next,
-            Ok(next) => {
-                *pending = Some(next);
-                break;
+    while matches!(c, Command::Save(_) | Command::Narration(_)) {
+        let Ok(next) = rx.try_recv() else { break };
+        c = match (c, next) {
+            (Command::Save(_), next @ Command::Save(_)) => next,
+            (Command::Narration(mut change), Command::Narration(later)) => {
+                change.merge(later);
+                Command::Narration(change)
             }
-            Err(_) => break,
-        }
+            (c, next) => {
+                *pending = Some(next);
+                return c;
+            }
+        };
     }
     c
 }
@@ -309,6 +343,7 @@ impl Writer {
             .spawn(move || {
                 let mut failed = None;
                 let mut failed_status = None;
+                let mut failed_narration: Option<Change> = None;
                 let mut failed_stats = Vec::new();
                 let mut was_error = false;
                 let mut pending = None;
@@ -348,16 +383,24 @@ impl Writer {
                         Command::Save(p) => {
                             let result = backend.save(&p);
                             failed = result.is_err().then_some(p);
-                            report(result, &mut was_error, failed_status.is_none());
+                            report(result, &mut was_error, failed_status.is_none() && failed_narration.is_none());
                         }
                         Command::Status(status) => {
                             let result = backend.status(status);
                             failed_status = result.is_err().then_some(status);
-                            report(result, &mut was_error, failed.is_none());
+                            report(result, &mut was_error, failed.is_none() && failed_narration.is_none());
+                        }
+                        Command::Narration(later) => {
+                            // What failed before goes with it.
+                            let mut change = failed_narration.take().unwrap_or_default();
+                            change.merge(later);
+                            let result = backend.narration(&change);
+                            failed_narration = result.is_err().then_some(change);
+                            report(result, &mut was_error, failed.is_none() && failed_status.is_none());
                         }
                         Command::Flush(done) => {
                             write_stats(&mut backend, &mut failed_stats, Vec::new());
-                            let result = retry(&mut backend, &mut failed, &mut failed_status);
+                            let result = retry(&mut backend, &mut failed, &mut failed_status, &mut failed_narration);
                             if result.is_ok() {
                                 was_error = false;
                                 backend.flush_home();
@@ -397,7 +440,8 @@ impl Writer {
                         }
                         Command::Stop => {
                             write_stats(&mut backend, &mut failed_stats, Vec::new());
-                            if let Err(e) = retry(&mut backend, &mut failed, &mut failed_status) {
+                            if let Err(e) = retry(&mut backend, &mut failed, &mut failed_status, &mut failed_narration)
+                            {
                                 log::error!("saving position: {e:#}");
                             }
                             if failed.is_none() {
@@ -428,6 +472,11 @@ impl Writer {
     /// next flush.
     pub fn status(&self, status: Status) {
         let _ = self.tx.send(Command::Status(status));
+    }
+    /// Queues Read along's place or speed. A failure shows like a failed
+    /// position save and is retried at the next flush.
+    pub fn narration(&self, change: Change) {
+        let _ = self.tx.send(Command::Narration(change));
     }
     /// Queues sittings for the reading statistics; nothing waits for them.
     pub fn stats(&self, sittings: Vec<Sitting>) {
@@ -468,6 +517,15 @@ impl Drop for Writer {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+    fn place(clip: usize) -> crate::readalong::place::Place {
+        crate::readalong::place::Place {
+            clip,
+            spine_index: 3,
+            xpointers: [Position("a".into()), Position("b".into())],
+            audio_time: 1.25,
+            content_hash: "00".into(),
+        }
+    }
     fn presented(page: usize) -> Presented {
         Presented { position: Position(format!("page-{page}")), page, progress: 1234, speed: None, at: 42 }
     }
@@ -552,14 +610,18 @@ mod tests {
         std::fs::create_dir(&tmp)?;
         let writer = Writer::new(store.clone(), "book".into(), Waker::new(|| {}));
         writer.save(presented(1))?;
+        writer.narration(Change { place: Some(Some(place(1))), speed: None });
         assert!(writer.flush().is_err());
         assert!(store.book("book").finished);
         std::fs::remove_dir(&tmp)?;
+        writer.narration(Change { place: None, speed: Some(2.0) });
         writer.save(presented(2))?;
         writer.flush()?;
         let saved = store.book("book");
         assert_eq!(saved.page, 2);
         assert!(saved.finished && !saved.hidden_from_continue, "opening unhides but keeps finished");
+        let narration = saved.readalong.unwrap();
+        assert_eq!((narration.place, narration.speed), (Some(place(1)), Some(2.0)), "nothing failed was lost");
         drop(writer);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -588,6 +650,11 @@ mod tests {
                 self.events.lock().unwrap().push(format!("lang:{}", detected.code));
                 Ok(())
             }
+            fn narration(&mut self, change: &Change) -> Result<()> {
+                let place = change.place.as_ref().map(|p| p.as_ref().map(|p| p.clip));
+                self.events.lock().unwrap().push(format!("narration:{place:?}:{:?}", change.speed));
+                Ok(())
+            }
         }
         let writer = Writer::start_backend(Waker::new(|| {}), Probe { entered, gate, events: events.clone() });
         writer.save(presented(1)).unwrap();
@@ -599,6 +666,10 @@ mod tests {
         writer.save_language(DetectedLanguage { code: "de".into(), reliable: true, version: 1 });
         writer.save(presented(5)).unwrap();
         writer.save(presented(6)).unwrap();
+        // Queued narration changes become one that loses neither.
+        writer.narration(Change { place: Some(Some(place(1))), speed: None });
+        writer.narration(Change { place: None, speed: Some(1.5) });
+        writer.narration(Change { place: Some(Some(place(2))), speed: None });
         let (complete, completed) = mpsc::channel();
         let waiter = std::thread::spawn(move || {
             writer.flush().unwrap();
@@ -613,7 +684,10 @@ mod tests {
         release.send(()).unwrap();
         completed.recv().unwrap();
         let writer = waiter.join().unwrap();
-        assert_eq!(*events.lock().unwrap(), vec!["save:1", "save:4", "lang:de", "save:6", "flush_home"]);
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["save:1", "save:4", "lang:de", "save:6", "narration:Some(Some(2)):Some(1.5)", "flush_home"]
+        );
         drop(writer);
     }
     #[test]
@@ -691,6 +765,35 @@ mod tests {
         assert_eq!(after_ext.language.as_ref().map(|l| l.code.as_str()), Some("fr"));
         assert_eq!(after_ext.koreader_seen, Some(seen));
         assert_eq!(after_ext.pdf, Some(view));
+        Ok(())
+    }
+    #[test]
+    fn a_record_gains_and_loses_the_narration_field_and_is_otherwise_untouched() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::at(dir.path().to_path_buf());
+        store.save_book("book", &BookState { page: 4, ..Default::default() })?;
+        let bytes = || std::fs::read_to_string(store.book_path("book"));
+        let without = bytes()?;
+        assert!(!without.contains("readalong"));
+        let writer = Writer::new(store.clone(), "book".into(), Waker::new(|| {}));
+        let change = |place: Option<Option<usize>>, speed| {
+            writer.narration(Change { place: place.map(|p| p.map(self::place)), speed });
+            writer.flush()
+        };
+        // Nothing to clear, and 1× is no setting.
+        change(Some(None), Some(1.0))?;
+        assert_eq!(bytes()?, without);
+        change(Some(Some(1)), Some(1.3))?;
+        let narration = store.book("book").readalong.unwrap();
+        assert_eq!((narration.place, narration.speed), (Some(place(1)), Some(1.3)));
+        // Clearing the place keeps the speed, and another writer keeps both.
+        change(Some(None), None)?;
+        store.set_finished(&["book".into()], true, &|_| None);
+        let narration = store.book("book").readalong.unwrap();
+        assert_eq!((narration.place, narration.speed), (None, Some(1.3)));
+        store.set_finished(&["book".into()], false, &|_| None);
+        change(None, Some(1.0))?;
+        assert!(!bytes()?.contains("readalong"));
         Ok(())
     }
     #[test]

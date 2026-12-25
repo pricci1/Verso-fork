@@ -7,6 +7,12 @@
 //! The parsed overlays and the playback session move to the new reader when
 //! the screen turns (`Carried`).
 //!
+//! The listening place is confirmed here, where the passage's XPointers are
+//! known: a playback position inside the clip of a passage `verso-book` has
+//! read. It goes to the position writer at once when paused, else once per
+//! `SAVE_EVERY` period of playback, and at sleep, close and quit with the
+//! player's position now.
+//!
 //! Narration geometry is keyed to the presented page and never enters the
 //! page cache or the annotation store. A passage keeps its mark until the
 //! next one's is known, so each change refreshes once; a Follow turn fetches
@@ -21,6 +27,7 @@ use crate::library::format::BookFormat;
 use crate::platform::RefreshMode;
 use crate::readalong::coordinator::{State, Status};
 use crate::readalong::overlays::{self, DeclaredOverlay, Overlays};
+use crate::readalong::place::{Change, Narration, Place, SPEEDS};
 use crate::readalong::worker::{Request, Session, Update};
 use crate::store::NarrationMark;
 use std::rc::Rc;
@@ -50,6 +57,10 @@ pub struct Carried {
     pub(super) browsing: bool,
     /// The narration bar, while open.
     pub(super) bar: Option<BarState>,
+    /// The listening place in the book's record.
+    pub(super) saved: Option<Place>,
+    /// None is 1×.
+    speed: Option<f64>,
 }
 
 impl PartialEq for Carried {
@@ -109,8 +120,17 @@ pub(super) struct ReadAlong {
     follow_to: Option<usize>,
     /// Return to narration was chosen and its turn hasn't been made.
     returning: bool,
-    /// The Start here or Read from here lookup under way, and its generation.
-    finding: Option<(u64, u64)>,
+    /// The Start here, Read from here or Start over lookup under way: its ID,
+    /// generation, and whether it is Start over.
+    finding: Option<(u64, u64, bool)>,
+    /// Resume's read of the saved passage: its ID and generation.
+    resuming: Option<(u64, u64)>,
+    /// A confirmed place not yet written.
+    confirmed: Option<Place>,
+    /// The playback period in which the place was last written.
+    written: Option<u64>,
+    /// Updates answering less than this request predate a start, seek or stop.
+    floor: u64,
     next_id: u64,
     pub(super) controls: NarrationBar,
     /// What the bar last showed, to redraw it only on a change.
@@ -122,7 +142,7 @@ pub(super) struct ReadAlong {
 /// What of the bar can change.
 #[derive(PartialEq)]
 enum Summary {
-    Expanded([String; 2], State, bool, bool, bool),
+    Expanded([String; 2], State, [bool; 3], bool),
     Folded(crate::gfx::Icon, String),
 }
 
@@ -168,6 +188,12 @@ impl Reader {
             self.narration.returning = false;
             self.narration.follow_to = None;
         }
+        match status.state {
+            State::Ended if self.narration.update.done >= self.narration.floor => self.clear_place(),
+            // The saved place stays as it was.
+            State::Error => self.narration.confirmed = None,
+            _ => {}
+        }
         let active = self
             .narration
             .book
@@ -178,6 +204,10 @@ impl Reader {
         let generation = self.cache.generation;
         if self.narration.located.as_ref().is_some_and(|l| Some(l.passage) != active || l.generation != generation) {
             self.narration.located = None;
+        }
+        self.confirm_place(&self.narration.update.clone());
+        if status.state == State::Paused || self.narration.written != Some(self.narration.update.period) {
+            self.write_place();
         }
         let page = self.settled_page();
         if active.is_none() || page.is_some() && self.narration.marked != page {
@@ -293,11 +323,20 @@ impl Reader {
             return;
         }
         if let ReadAlongResult::Found(found) = result {
-            if self.narration.finding.take_if(|(asked, _)| *asked == id).is_some() {
+            if let Some((.., over)) = self.narration.finding.take_if(|(asked, ..)| *asked == id) {
                 match found {
-                    Some(clip) => self.start_narration(clip),
+                    Some(clip) => {
+                        if over {
+                            self.clear_place();
+                        }
+                        self.start_narration(clip, None);
+                    }
                     None => cx.toast("No narration here", None),
                 }
+            }
+        } else if self.narration.resuming.take_if(|(asked, _)| *asked == id).is_some() {
+            if let ReadAlongResult::Passage(data) = result {
+                self.resume_from(data);
             }
         } else if let Some((_, ask)) = self.narration.asked.take_if(|(asked, _)| *asked == id) {
             match (ask, result) {
@@ -390,7 +429,8 @@ impl Reader {
     pub(super) fn narration_busy(&self) -> bool {
         let generation = self.cache.generation;
         self.narration.asked.is_some_and(|(_, ask)| ask.generation() == generation)
-            || self.narration.finding.is_some_and(|(_, asked)| asked == generation)
+            || self.narration.finding.is_some_and(|(_, asked, _)| asked == generation)
+            || self.narration.resuming.is_some_and(|(_, asked)| asked == generation)
             || self
                 .narration
                 .book
@@ -403,7 +443,8 @@ impl Reader {
     fn session(&mut self) -> Option<Rc<Session>> {
         if self.narration.book.session.is_none() {
             let (path, overlays) = self.book_path.clone().zip(self.narration.book.overlays.clone())?;
-            match Session::new(path, self.store.readalong_cache(), overlays, self.worker.waker()) {
+            let (cache, speed) = (self.store.readalong_cache(), self.speed());
+            match Session::new(path, cache, overlays, speed, self.worker.waker()) {
                 Ok(session) => {
                     self.narration.watching = false;
                     self.narration.book.session = Some(Rc::new(session));
@@ -414,34 +455,150 @@ impl Reader {
         self.narration.book.session.clone()
     }
 
-    fn start_narration(&mut self, clip: usize) {
+    /// Plays clip `clip`, from `at` when resuming.
+    fn start_narration(&mut self, clip: usize, at: Option<f64>) {
         self.narration.book.browsing = false;
         self.narration.returning = false;
         self.narration.follow_to = None;
+        self.narration.resuming = None;
+        // Where listening was, in case this start fails; the new place is
+        // written as soon as it is confirmed.
+        self.write_place();
+        self.narration.written = None;
         if let Some(session) = self.session() {
-            session.send(Request::Start(clip));
+            session.send(at.map_or(Request::Start(clip), |at| Request::ResumeAt(clip, at)));
+            self.narration_moved();
         }
     }
 
-    fn find(&mut self, query: impl FnOnce(Arc<Overlays>, usize) -> ReadAlongQuery) {
+    /// Playback was sent somewhere else: what it reported before is behind.
+    fn narration_moved(&mut self) {
+        if let Some(session) = &self.narration.book.session {
+            self.narration.floor = session.sent();
+        }
+    }
+
+    fn find(&mut self, over: bool, query: impl FnOnce(Arc<Overlays>, usize) -> ReadAlongQuery) {
         let Some(((generation, page), overlays)) = self.settled_page().zip(self.narration.book.overlays.clone()) else {
             return;
         };
         let id = self.next_narration_id();
-        self.narration.finding = Some((id, generation));
+        self.narration.resuming = None;
+        self.narration.finding = Some((id, generation, over));
         self.worker.send(Command::ReadAlong { generation, id, query: query(overlays, page) });
     }
 
     /// Start here: the first passage at or after the top of the page.
     pub(super) fn narrate_from_page(&mut self) {
-        self.find(|overlays, page| ReadAlongQuery::FindOnPage { overlays, page });
+        self.find(false, |overlays, page| ReadAlongQuery::FindOnPage { overlays, page });
+    }
+
+    /// Start over: the book's first passage, forgetting the place.
+    fn narrate_from_start(&mut self) {
+        self.find(true, |overlays, _| ReadAlongQuery::FindOnPage { overlays, page: 0 });
+    }
+
+    /// Resume: reads the saved clip's passage, to see that the text there is
+    /// still what was saved. A stale place is dropped for Start here.
+    fn resume_narration(&mut self) {
+        let Some((place, overlays)) = self.narration.book.saved.clone().zip(self.narration.book.overlays.clone())
+        else {
+            return;
+        };
+        let Some(clip) = place.clip_in(&overlays) else {
+            self.clear_place();
+            return self.narrate_from_page();
+        };
+        let Some((generation, _)) = self.settled_page() else { return };
+        let id = self.next_narration_id();
+        self.narration.finding = None;
+        self.narration.resuming = Some((id, generation));
+        let clip = overlays.timeline.passage(clip);
+        self.worker.send(Command::ReadAlong { generation, id, query: ReadAlongQuery::Passage { overlays, clip } });
+    }
+
+    fn resume_from(&mut self, passage: Option<Passage>) {
+        let Some(place) = self.narration.book.saved.clone() else { return };
+        if passage.is_some_and(|p| [p.range.start, p.range.end] == place.xpointers) {
+            self.start_narration(place.clip, Some(place.audio_time));
+        } else {
+            self.clear_place();
+            self.narrate_from_page();
+        }
+    }
+
+    /// Takes `update`'s position as the listening place, if `verso-book` has
+    /// read its passage.
+    fn confirm_place(&mut self, update: &Update) {
+        let status = &update.status;
+        if update.done < self.narration.floor || !status.narrating() {
+            return;
+        }
+        let Some((overlays, (clip, position))) =
+            self.narration.book.overlays.as_ref().zip(status.clip.zip(status.position))
+        else {
+            return;
+        };
+        let passage = overlays.timeline.passage(clip);
+        let data = self.narration.located.as_ref().filter(|l| l.passage == passage).and_then(|l| l.data.as_ref());
+        if let Some(place) = data.and_then(|d| Place::new(overlays, clip, &d.range, position)) {
+            self.narration.confirmed = Some(place);
+        }
+    }
+
+    fn write_place(&mut self) {
+        let Some(place) = self.narration.confirmed.take() else { return };
+        self.narration.written = Some(self.narration.update.period);
+        if self.narration.book.saved.as_ref() != Some(&place) {
+            self.persistence.narration(Change { place: Some(Some(place.clone())), speed: None });
+            self.narration.book.saved = Some(place);
+        }
+    }
+
+    /// Stop, Start over and the end of the book: the place goes, the speed
+    /// stays.
+    fn clear_place(&mut self) {
+        self.narration.confirmed = None;
+        if self.narration.book.saved.take().is_some() {
+            self.persistence.narration(Change { place: Some(None), speed: None });
+        }
+    }
+
+    /// Sleep, close and quit: queues the place at the player's position now,
+    /// ahead of the writer's flush.
+    pub(super) fn save_narration(&mut self) {
+        if let Some(session) = self.narration.book.session.clone() {
+            self.confirm_place(&session.current());
+        }
+        self.write_place();
+    }
+
+    /// The book's record as it was opened.
+    pub(super) fn load_narration(&mut self, saved: Option<&Narration>) {
+        self.narration.book.saved = saved.and_then(|n| n.place.clone());
+        self.narration.book.speed = saved.and_then(|n| n.speed).filter(|s| SPEEDS.contains(s));
+    }
+
+    fn speed(&self) -> f64 {
+        self.narration.book.speed.unwrap_or(1.0)
+    }
+
+    fn set_speed(&mut self, speed: f64) {
+        // In tenths.
+        let speed = (speed.clamp(*SPEEDS.start(), *SPEEDS.end()) * 10.0).round() / 10.0;
+        if speed == self.speed() {
+            return;
+        }
+        self.narration.book.speed = Some(speed);
+        self.persistence.narration(Change { place: None, speed: Some(speed) });
+        self.narration_request(Request::Speed(speed));
     }
 
     /// Read from here, on a word or passage selected on the page; the card
     /// or bar closes.
     pub(super) fn read_from_selection(&mut self) {
         if let Some(range) = self.selection.selected.as_ref().map(|s| s.range.clone()) {
-            self.find(|overlays, _| ReadAlongQuery::FindSelected { overlays, range });
+            self.find(false, |overlays, _| ReadAlongQuery::FindSelected { overlays, range });
         }
         self.overlay = Overlay::None;
         self.selection.clear();
@@ -484,9 +641,14 @@ impl Reader {
     /// Sleep ends narration and removes the extracted audio.
     pub(super) fn sleep_narration(&mut self) {
         self.narration_request(Request::Release);
+        // The place is queued already; what was reported before mustn't
+        // replace it.
+        self.narration_moved();
+        self.narration.confirmed = None;
         self.narration.book.browsing = false;
         self.narration.returning = false;
         self.narration.finding = None;
+        self.narration.resuming = None;
     }
 
     /// Closing the book ends narration.
@@ -515,7 +677,12 @@ impl Reader {
             (None, Some(overlays)) => Status { book: overlays.timeline.book_progress("", 0.0), ..Status::default() },
             (None, None) => Status::default(),
         };
-        View { status, browsing: narration.book.browsing, can_return: self.can_return_to_narration() }
+        View {
+            status,
+            browsing: narration.book.browsing,
+            can_return: self.can_return_to_narration(),
+            can_resume: narration.book.saved.is_some(),
+        }
     }
 
     /// The narration bar and the Search bar don't show together.
@@ -523,6 +690,8 @@ impl Reader {
         self.close_search_bar();
         self.overlay = Overlay::None;
         self.narration.book.bar.get_or_insert_default().folded = false;
+        // Started with the bar, which shows what its player can do.
+        self.session();
         self.update_narration(cx);
         cx.redraw();
     }
@@ -563,7 +732,7 @@ impl Reader {
         } else {
             let seekable = view.status.duration.is_some();
             let lines = narration_bar::status_lines(&view);
-            Summary::Expanded(lines, view.status.state, view.can_return, seekable, bar.more)
+            Summary::Expanded(lines, view.status.state, [view.can_return, view.can_resume, seekable], bar.more)
         };
         if self.narration.drawn.as_ref() != Some(&summary) {
             self.narration.drawn = Some(summary);
@@ -578,16 +747,30 @@ impl Reader {
             BarEvent::Fold => bar.folded = true,
             BarEvent::Unfold => bar.folded = false,
             BarEvent::Close => self.narration.book.bar = None,
-            BarEvent::SeekBack => self.narration_request(Request::Seek(-SEEK_SECONDS)),
-            BarEvent::SeekForward => self.narration_request(Request::Seek(SEEK_SECONDS)),
+            BarEvent::SeekBack => self.seek_narration(-SEEK_SECONDS),
+            BarEvent::SeekForward => self.seek_narration(SEEK_SECONDS),
             BarEvent::Toggle => self.toggle_playback(),
             BarEvent::Follow => self.toggle_follow(),
-            BarEvent::Stop => self.narration_request(Request::Stop),
+            BarEvent::Stop => {
+                self.narration_request(Request::Stop);
+                self.narration_moved();
+                self.clear_place();
+            }
+            BarEvent::Resume => self.resume_narration(),
             BarEvent::StartHere => self.narrate_from_page(),
+            BarEvent::StartOver => self.narrate_from_start(),
+            BarEvent::Slower => self.set_speed(self.speed() - 0.1),
+            BarEvent::ResetSpeed => self.set_speed(1.0),
+            BarEvent::Faster => self.set_speed(self.speed() + 0.1),
             BarEvent::Return => self.return_to_narration(),
         }
         cx.redraw();
         self.update_narration(cx);
+    }
+
+    fn seek_narration(&mut self, seconds: f64) {
+        self.narration_request(Request::Seek(seconds));
+        self.narration_moved();
     }
 
     pub(super) fn detect_overlays(&mut self) {

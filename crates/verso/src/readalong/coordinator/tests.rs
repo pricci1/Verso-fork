@@ -47,10 +47,11 @@ impl Fake {
 }
 
 impl Adapter for Fake {
-    fn open(&mut self, path: &Path, position: f64, paused: bool, _: f64) -> Result<()> {
+    fn open(&mut self, path: &Path, position: f64, paused: bool, speed: f64) -> Result<()> {
         let mut deck = self.0.borrow_mut();
         assert!(!paused);
-        deck.log.push(format!("open {} {position}", path.display()));
+        let at = if speed == 1.0 { String::new() } else { format!(" at {speed}×") };
+        deck.log.push(format!("open {} {position}{at}", path.display()));
         if let Some((message, recoverable)) = deck.fail_open {
             deck.status = PlayerStatus { state: Player::Idle, recoverable, ..PlayerStatus::default() };
             bail!(message);
@@ -81,7 +82,8 @@ impl Adapter for Fake {
     fn status(&mut self) -> PlayerStatus {
         self.0.borrow().status.clone()
     }
-    fn set_speed(&mut self, _: f64) -> Result<()> {
+    fn set_speed(&mut self, speed: f64) -> Result<()> {
+        self.0.borrow_mut().log.push(format!("speed {speed}"));
         Ok(())
     }
     fn supports_speed(&self) -> bool {
@@ -162,6 +164,33 @@ fn opens_only_on_start_with_the_clips_position_and_waits_for_the_player() {
     assert_eq!((status.state, status.clip, status.position), (State::Playing, Some(0), Some(0.5)));
     assert_eq!((status.duration, status.book.chapter, status.book.chapter_count), (Some(10.0), Some(1), 2));
     assert!(fake.take_log().is_empty(), "nothing more was sent");
+}
+
+#[test]
+fn resumes_inside_the_clip_at_the_set_speed_which_later_files_keep() {
+    let (mut c, fake) = coordinator();
+    c.set_speed(1.5);
+    assert_eq!(c.status().speed, Some(1.5));
+    c.resume_at(2, 3.25).unwrap();
+    assert_eq!(fake.take_log(), ["open a 3.25 at 1.5×"]);
+    fake.ready();
+    c.poll();
+    assert_eq!((c.status().clip, c.status().position), (Some(2), Some(3.25)));
+    assert!(c.resume_at(0, 0.5).is_err(), "only with nothing loaded");
+    c.set_speed(2.0);
+    assert_eq!(fake.take_log(), ["speed 2"]);
+    fake.set(Player::Ended);
+    c.poll();
+    c.poll();
+    assert_eq!(fake.take_log(), ["stop", "open b 1 at 2×"]);
+    fake.ready();
+    c.poll();
+    c.stop();
+    c.poll();
+    fake.take_log();
+    // A time outside the clip starts at its beginning.
+    c.resume_at(2, 9.0).unwrap();
+    assert_eq!(fake.take_log(), ["open a 3 at 2×"]);
 }
 
 #[test]
