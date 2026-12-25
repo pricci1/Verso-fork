@@ -1,6 +1,7 @@
-//! The narration bar, after KOReadalong's `playbackdialog.lua`. Like the
-//! Search bar it lies over the bottom margin and folds into the page's bottom
-//! bar, or to a short line on the edge when that bar is off.
+//! The narration bar, after KOReadalong's `playbackdialog.lua`. Expanded, it
+//! lies over the bottom of the page and hides its last lines. Like the Search
+//! bar it folds into the page's bottom bar, or to a short line on the edge
+//! when that bar is off.
 
 use crate::geom::{Point, Rect};
 use crate::gfx::{HAlign, Icon, Weight};
