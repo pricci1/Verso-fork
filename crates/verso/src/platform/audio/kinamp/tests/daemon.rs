@@ -22,9 +22,17 @@ struct Shared {
     killed: AtomicBool,
     quit: AtomicBool,
     deaf: AtomicBool,
+    /// The output fails once, as with headphones gone.
+    lose: AtomicBool,
+    /// Every start fails the same way from here on.
+    no_output: AtomicBool,
+    /// Publish no length yet.
+    hide_length: AtomicBool,
     /// Publications to leave out: a new one can be told from the last only by
     /// the status file's inode, time and size, which can all come round again.
     unseen: AtomicU8,
+    /// Milliseconds the next `seek` takes, answering nothing meanwhile.
+    slow_seek: AtomicU64,
     /// `playback_strategy`: 0 plays on, 1 repeats.
     strategy: AtomicU8,
 }
@@ -76,9 +84,13 @@ impl Player {
         }
     }
 
-    fn duration(&self) -> f64 {
+    /// The track file holds `<reported>` seconds, or `<reported>/<real>` where
+    /// the two differ.
+    fn lengths(&self) -> (f64, f64) {
         let track = usize::try_from(self.index).ok().and_then(|i| self.playlist.get(i));
-        track.and_then(|t| std::fs::read_to_string(t).ok()?.parse().ok()).unwrap_or(0.0)
+        let text = track.and_then(|t| std::fs::read_to_string(t).ok()).unwrap_or_else(|| "0".into());
+        let (reported, real) = text.split_once('/').unwrap_or((&text, &text));
+        (reported.parse().unwrap(), real.parse().unwrap())
     }
 
     fn name(&self) -> String {
@@ -98,7 +110,8 @@ impl Player {
             (true, true) => "paused",
         };
         // Nothing decodes such a track, so its length is unknown too.
-        let duration = if self.stuck_on(&self.name()) { 0.0 } else { self.duration() };
+        let unknown = self.stuck_on(&self.name()) || self.shared.hide_length.load(Ordering::SeqCst);
+        let duration = if unknown { 0.0 } else { self.lengths().0 };
         let mut status = format!(
             "pid={}\nstate={state}\nmode=music\ndaemon=1\nindex={}\ncount={}\nstrategy={}\npath={}\ntitle=A = B\npos={}\ndur={}\n",
             std::process::id(),
@@ -134,10 +147,10 @@ impl Player {
         (self.playing, self.paused, self.last, self.base) = (true, paused, from, self.clock());
         if self.stuck_on(&self.name()) {
             // The output waits for the decoder to open the pipe, and the
-            // decoder has failed: nothing else runs until someone does.
+            // decoder has failed: nothing else runs, and nothing is published,
+            // until someone does. KinAMP then carries on as if it played.
             let mut pipe = OpenOptions::new().read(true).open(self.runtime.join("audio_pipe")).unwrap();
             let _ = pipe.read_to_end(&mut Vec::new());
-            self.playing = false;
         }
     }
 
@@ -186,6 +199,7 @@ impl Player {
             }
             "index" => self.play_index(arg.parse().unwrap()),
             "seek" if self.index >= 0 => {
+                std::thread::sleep(Duration::from_millis(self.shared.slow_seek.swap(0, Ordering::SeqCst)));
                 let paused = self.speed_fork && self.paused;
                 self.play_file(arg.parse().unwrap(), paused);
                 self.publish();
@@ -216,11 +230,24 @@ impl Player {
         }
     }
 
+    /// A failed output stops the backend and publishes nothing.
+    fn lose_output(&mut self) {
+        let lost = self.shared.lose.swap(false, Ordering::SeqCst) || self.shared.no_output.load(Ordering::SeqCst);
+        if lost && self.playing {
+            // The fork's tempo path keeps the position.
+            if self.tempo {
+                self.last = self.position();
+            }
+            (self.playing, self.paused) = (false, false);
+        }
+    }
+
     fn end_of_stream(&mut self) {
-        if self.playing && !self.paused && self.position() >= self.duration() {
+        let end = self.lengths().1;
+        if self.playing && !self.paused && !self.stuck_on(&self.name()) && self.position() >= end {
             // Stock's position falls back to where playback began.
             if self.tempo {
-                self.last = self.duration();
+                self.last = end;
             }
             (self.playing, self.paused) = (false, false);
             if self.shared.strategy.load(Ordering::SeqCst) == 1 {
@@ -277,6 +304,7 @@ impl Daemon {
                     }
                     player.command(line);
                 }
+                player.lose_output();
                 player.end_of_stream();
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -293,8 +321,24 @@ impl Daemon {
         self.shared.clock.fetch_add((seconds * 1e6).round() as u64, Ordering::SeqCst);
     }
 
+    pub fn lose_output(&self) {
+        self.shared.lose.store(true, Ordering::SeqCst);
+    }
+
+    pub fn set_no_output(&self, gone: bool) {
+        self.shared.no_output.store(gone, Ordering::SeqCst);
+    }
+
     pub fn drop_publications(&self, count: u8) {
         self.shared.unseen.store(count, Ordering::SeqCst);
+    }
+
+    pub fn set_length_hidden(&self, hidden: bool) {
+        self.shared.hide_length.store(hidden, Ordering::SeqCst);
+    }
+
+    pub fn slow_next_seek(&self, by: Duration) {
+        self.shared.slow_seek.store(by.as_millis() as u64, Ordering::SeqCst);
     }
 
     /// A saved Repeat, as `.kinamp.conf` gives it to a daemon.
@@ -328,9 +372,12 @@ impl Daemon {
 
     fn stop(&mut self) {
         self.shared.quit.store(true, Ordering::SeqCst);
-        // Free it if it is stuck.
-        let _ = super::super::port::open_writer(&self.runtime.join("audio_pipe"));
         if let Some(thread) = self.thread.take() {
+            // Free it for as long as it is stuck.
+            while !thread.is_finished() {
+                let _ = super::super::port::open_writer(&self.runtime.join("audio_pipe"));
+                std::thread::sleep(Duration::from_millis(5));
+            }
             let _ = thread.join();
         }
     }

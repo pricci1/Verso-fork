@@ -53,8 +53,8 @@ pub struct Status {
     pub error: Option<String>,
     /// The error left nothing claimed, so starting again may work.
     pub recoverable: bool,
-    /// Output went away, and the player holds the track paused.
-    pub interrupted: bool,
+    /// Why output stopped, while the player holds the track paused for it.
+    pub interrupted: Option<&'static str>,
 }
 
 /// One player session. Commands return once accepted; `status` shows when
@@ -66,6 +66,9 @@ pub trait Adapter {
     /// Lets the track go; `status` reports `Idle` once the file is free.
     fn stop(&mut self) -> Result<()>;
     fn status(&mut self) -> Status;
+    /// Where narration of the open track ends, in its seconds. A player that
+    /// can't tell the end of a track from lost output goes by it.
+    fn narrated_until(&mut self, _end: f64) {}
     fn set_speed(&mut self, speed: f64) -> Result<()>;
     fn supports_speed(&self) -> bool;
     /// Ends the session, waiting a bounded time for the player to go. False if

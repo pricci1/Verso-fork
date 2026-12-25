@@ -6,7 +6,9 @@
 //! let go by `stop` and a publication that shows it. Between the two KinAMP
 //! may hold the extracted file. An absent daemon is started, and a track that
 //! a dead Verso left playing is taken back (`service`). A running daemon is
-//! never killed or replaced.
+//! never killed or replaced. One that stops answering is given up with the
+//! file possibly still held, and one that another client has taken over is
+//! left to it.
 //!
 //! What KinAMP does shapes the rest (`cli_player.cpp`; each seen on a host
 //! build):
@@ -18,12 +20,15 @@
 //! - Stock reports and seeks whole seconds. A seek goes to the second at or
 //!   before its target, and reports never go below the target, so a jump
 //!   doesn't mark the clip before it.
-//! - An end of track, an external stop and lost output all read as stopped.
-//!   With Bluetooth off it is an interruption; otherwise the end.
+//! - An end of track, an external stop and lost output all read as stopped,
+//!   and lost output isn't even published until asked. `BTstate` says only
+//!   whether the radio is on, so a stop is the end only near where the audio
+//!   ends (`ran_out`). Anything else pauses narration and keeps the place.
 //! - A saved Repeat or Shuffle would keep it from ever ending, so each claim
 //!   sets `strategy 0`.
-//! - A track it can't decode can leave it stuck opening its audio pipe,
-//!   deaf to every command. Opening that pipe lets it go on.
+//! - A track it can't decode leaves it stuck opening its audio pipe, publishing
+//!   nothing and deaf to every command. Opening that pipe lets it go on to the
+//!   next command, which may stick it again.
 
 mod port;
 mod service;
@@ -47,10 +52,21 @@ const NO_BLUETOOTH: &str = "No Bluetooth audio device is connected. Connect one,
 const NOT_READY: &str = "KinAMP didn't become ready. Check its installation, then press Start again.";
 const NO_AUDIO: &str = "KinAMP didn't start the audio. Stock KinAMP can't play Opus in MP4; the optional player can.";
 const GONE: &str = "KinAMP stopped running.";
-const STOPPED: &str = "KinAMP stopped before the audio ended.";
+const SILENT: &str = "KinAMP stopped answering.";
+const TAKEN: &str = "Something else is using KinAMP.";
+const BLUETOOTH_OFF: &str = "Bluetooth is off. Narration is paused.";
+const AUDIO_STOPPED: &str = "The audio stopped. Press Play to carry on.";
 
 /// A command whose effect isn't seen after this long is taken as lost.
 const ANSWER: Duration = Duration::from_secs(2);
+/// A stop this close to the end is the end: the last position heard lags the
+/// audio by a poll, and stock KinAMP's is in whole seconds.
+const END_SLACK: f64 = 3.0;
+/// How far before the spot where output was lost Play starts again.
+const REPLAY: f64 = 5.0;
+/// A later try that stops no more than this short of that spot, or this far
+/// past it, stopped at the same one. Well short is output lost again.
+const SAME_SPOT: std::ops::RangeInclusive<f64> = -0.5..=1.5;
 
 #[derive(Clone, Copy)]
 pub struct Timeouts {
@@ -58,7 +74,9 @@ pub struct Timeouts {
     pub start: Duration,
     /// For the idle publication a track is claimed from.
     pub claim: Duration,
-    /// For audio after `load`. KinAMP reads all of an MP3 to learn its length.
+    /// For audio after `load`. KinAMP reads all of an MP3 to learn its length,
+    /// answering nothing meanwhile, so it is also how long a daemon that holds
+    /// a track may be silent.
     pub load: Duration,
     /// For `close` to see the track let go.
     pub release: Duration,
@@ -143,6 +161,8 @@ struct Track {
     since: Instant,
     /// The publication last acted on.
     seen: Option<port::Token>,
+    /// Since when `status` has been asked for without an answer.
+    unanswered: Option<Instant>,
     /// An orphaned track has been told to stop.
     stopped_orphan: bool,
     /// `load` has been sent, so only a seen `stop` frees the file.
@@ -157,14 +177,40 @@ struct Track {
     target: f64,
     position: f64,
     duration: Option<f64>,
+    /// Where the track's narration ends.
+    narrated: Option<f64>,
+    /// The furthest the daemon has played.
+    furthest: f64,
     /// The daemon's state when this track was last heard of.
     daemon: Option<Daemon>,
     seek: Option<Seek>,
     /// A pause or resume sent and not yet seen.
     asked: Option<(bool, Instant)>,
     checked_output: Instant,
-    /// Bluetooth went off: held paused until resumed.
-    interrupted: bool,
+    /// Why output stopped: held paused until resumed.
+    interrupted: Option<&'static str>,
+    /// Where output was last lost with the radio on.
+    lost: Option<f64>,
+}
+
+/// The length to go by: KinAMP's, until the audio runs past it and proves it
+/// wrong (an MP3's can be).
+fn length(track: &Track) -> Option<f64> {
+    let believable = |&d: &f64| track.narrated.is_none() || track.furthest <= d + 1.0;
+    track.duration.filter(believable).or(track.narrated)
+}
+
+/// The position is close enough to where the audio ends.
+fn ran_out(track: &Track) -> bool {
+    [length(track), track.narrated].into_iter().flatten().any(|end| track.position >= end - END_SLACK)
+}
+
+/// `status` shows the daemon holding something else than the track it was
+/// given: another client has it. Before the track is heard, a stopped one may
+/// still be from before the claim.
+fn theirs(track: &Track, status: &port::Status) -> bool {
+    Path::new(&status.path) != track.audio
+        && (track.supported.is_some() || !status.path.is_empty() && status.state != Daemon::Stopped)
 }
 
 /// The latest second to seek to: past the end KinAMP plays from the start.
@@ -177,6 +223,8 @@ enum Fault {
     Error(String),
     /// No audio and perhaps no more commands either.
     Silent,
+    /// Another client has the daemon, so the track is free.
+    Taken,
 }
 
 impl From<anyhow::Error> for Fault {
@@ -245,6 +293,7 @@ impl Kinamp {
             phase: if running { Phase::Claiming } else { Phase::Starting },
             since: now,
             seen: current.map(|s| s.token),
+            unanswered: None,
             stopped_orphan: false,
             claimed: false,
             playlist: None,
@@ -254,11 +303,14 @@ impl Kinamp {
             target: position,
             position,
             duration: None,
+            narrated: None,
+            furthest: 0.0,
             daemon: None,
             seek: None,
             asked: None,
             checked_output: now,
-            interrupted: false,
+            interrupted: None,
+            lost: None,
         });
         if running {
             self.port.send(&[Command::Status])?;
@@ -275,7 +327,12 @@ impl Kinamp {
             Err(Fault::Error(message)) => self.fail(track, message),
             Err(Fault::Silent) => {
                 self.fail(track, NO_AUDIO.into());
-                self.unstick();
+                self.wait_release();
+            }
+            Err(Fault::Taken) => {
+                log::warn!("read-along: {TAKEN}");
+                self.failure = Some((TAKEN.into(), false));
+                self.forget(track);
             }
         }
     }
@@ -288,12 +345,30 @@ impl Kinamp {
         }
     }
 
+    /// Waits, briefly, to see KinAMP let the track go. A track never heard may
+    /// have it stuck on its audio pipe, again for each command queued behind.
+    fn wait_release(&mut self) {
+        let (start, wait) = (Instant::now(), self.setup.timeouts.release);
+        while self.track.is_some() && start.elapsed() < wait {
+            self.step();
+            let unheard = self.track.as_ref().is_some_and(|t| t.supported.is_none());
+            if unheard && start.elapsed() > Duration::from_millis(100) {
+                self.unstick();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// False once the track has been let go.
     fn advance(&mut self, track: &mut Track) -> Result<bool, Fault> {
         match track.phase {
             Phase::Releasing(before) => {
                 if self.released(track, before) {
                     return Ok(false);
+                }
+                // A daemon that has stopped answering may still hold the file.
+                if self.failure.is_none() && track.since.elapsed() > self.setup.timeouts.load {
+                    return Err(Fault::Error(SILENT.into()));
                 }
                 // What `stop` published may look like what was there
                 // (`port::Token`), so ask until something new shows.
@@ -313,17 +388,27 @@ impl Kinamp {
         }
         // Publishes now, for the next read if not this one.
         self.port.send(&[Command::Status])?;
+        track.unanswered.get_or_insert_with(Instant::now);
         if let Some(status) = self.port.status()?.filter(|s| Some(s.token) != track.seen) {
             track.seen = Some(status.token);
+            track.unanswered = None;
             let ours = Path::new(&status.path) == track.audio;
             match track.phase {
                 Phase::Claiming => self.claim(track, &status)?,
+                Phase::Loading | Phase::Active if theirs(track, &status) => return Err(Fault::Taken),
                 Phase::Loading if ours && status.duration > 0.0 && status.state != Daemon::Stopped => {
                     self.record(track, &status);
                     track.daemon = Some(status.state);
                     track.phase = Phase::Active;
                 }
-                Phase::Active if ours => self.heard(track, &status)?,
+                // It knows the length and isn't playing: the output failed, or
+                // the track was over before it was heard.
+                Phase::Loading if ours && status.duration > 0.0 && track.since.elapsed() > ANSWER => {
+                    self.record(track, &status);
+                    (track.phase, track.daemon) = (Phase::Active, Some(Daemon::Stopped));
+                    self.stopped(track, !track.want_paused);
+                }
+                Phase::Active if ours => self.heard(track, &status),
                 _ => {}
             }
         }
@@ -331,6 +416,9 @@ impl Kinamp {
         match track.phase {
             Phase::Claiming if waited > self.setup.timeouts.claim => return Err(Fault::Error(NOT_READY.into())),
             Phase::Loading if waited > self.setup.timeouts.load => return Err(Fault::Silent),
+            Phase::Active if track.unanswered.is_some_and(|at| at.elapsed() > self.setup.timeouts.load) => {
+                return Err(Fault::Error(SILENT.into()));
+            }
             Phase::Active => {
                 self.reconcile(track)?;
                 self.check_output(track)?;
@@ -398,6 +486,7 @@ impl Kinamp {
         if status.state == Daemon::Stopped {
             return;
         }
+        track.furthest = track.furthest.max(status.position);
         if let Some(seek) = &track.seek {
             let Some(sent) = seek.sent else { return };
             let ran = sent.elapsed().as_secs_f64() * self.speed + 1.5;
@@ -407,26 +496,46 @@ impl Kinamp {
             track.seek = None;
         }
         track.position = status.position.max(track.target);
+        // Played past the spot where output was last lost: it is behind now.
+        if track.lost.is_some_and(|at| track.position > at + SAME_SPOT.end()) {
+            track.lost = None;
+        }
     }
 
-    fn heard(&mut self, track: &mut Track, status: &port::Status) -> Result<(), Fault> {
+    fn heard(&mut self, track: &mut Track, status: &port::Status) {
         self.record(track, status);
         let before = track.daemon.replace(status.state);
-        if status.state != Daemon::Stopped || track.interrupted {
-            return Ok(());
+        if status.state == Daemon::Stopped && track.interrupted.is_none() {
+            self.stopped(track, before == Some(Daemon::Playing));
         }
-        if self.bluetooth_off() {
-            (track.interrupted, track.want_paused, track.asked) = (true, true, None);
-        } else if before == Some(Daemon::Playing) {
-            track.phase = Phase::Ended;
-        } else if before == Some(Daemon::Paused) {
-            return Err(Fault::Error(STOPPED.into()));
-        }
-        Ok(())
+    }
+
+    /// KinAMP stopped the track by itself. That is its end only if it was
+    /// playing close to it, or had played up to where it stopped the last time,
+    /// so that Play can't stop there for ever. Anything else lost the output.
+    fn stopped(&self, track: &mut Track, playing: bool) {
+        let why = if self.bluetooth_off() {
+            BLUETOOTH_OFF
+        } else {
+            let again = track.lost.is_some_and(|at| at >= REPLAY && SAME_SPOT.contains(&(track.position - at)));
+            if playing && (ran_out(track) || again) {
+                track.phase = Phase::Ended;
+                return;
+            }
+            // A try that got nowhere leaves the spot as it was.
+            let at = track.lost.map_or(track.position, |at| at.max(track.position));
+            (track.lost, track.position, track.target) = (Some(at), at, at);
+            AUDIO_STOPPED
+        };
+        (track.interrupted, track.want_paused, track.asked) = (Some(why), true, None);
     }
 
     /// Sends what is needed for the daemon to be paused or playing as wanted.
     fn reconcile(&mut self, track: &mut Track) -> Result<(), Fault> {
+        // An interrupted track was stopped, or has been told to.
+        if track.interrupted.is_some() {
+            return Ok(());
+        }
         // Only a resume restarts a stopped track.
         let Some(daemon @ (Daemon::Playing | Daemon::Paused)) = track.daemon else { return Ok(()) };
         let paused = daemon == Daemon::Paused;
@@ -440,7 +549,7 @@ impl Kinamp {
             return Ok(());
         }
         if track.want_paused {
-            self.port.send(&[Command::Pause])?;
+            self.control(track, &[Command::Pause])?;
             track.asked = Some((true, Instant::now()));
             Ok(())
         } else {
@@ -452,16 +561,16 @@ impl Kinamp {
         let paused = track.daemon == Some(Daemon::Paused);
         let unsent = matches!(track.seek, Some(Seek { sent: None, .. }));
         if paused && track.supported == Some(true) && !unsent {
-            self.port.send(&[Command::Play])?;
+            self.control(track, &[Command::Play])?;
         } else {
-            let at = track.position.floor().min(last_second(track.duration));
+            let at = track.position.floor().min(last_second(length(track)));
             track.target = track.position;
             let seek = Command::Seek(at as u64);
             // The speed fork stays paused through a seek.
             if paused && track.capable {
-                self.port.send(&[Command::Play, seek])?;
+                self.control(track, &[Command::Play, seek])?;
             } else {
-                self.port.send(&[seek])?;
+                self.control(track, &[seek])?;
             }
             track.seek = Some(Seek { to: at, sent: Some(Instant::now()) });
         }
@@ -475,27 +584,46 @@ impl Kinamp {
 
     fn check_output(&mut self, track: &mut Track) -> Result<(), Fault> {
         if track.daemon != Some(Daemon::Playing)
-            || track.interrupted
+            || track.interrupted.is_some()
             || track.checked_output.elapsed() < self.setup.timeouts.output_check
         {
             return Ok(());
         }
         track.checked_output = Instant::now();
         if self.bluetooth_off() {
-            self.port.send(&[Command::Pause])?;
-            (track.interrupted, track.want_paused) = (true, true);
-            track.asked = Some((true, Instant::now()));
+            // Not `pause`: it is a toggle, and would start again from the
+            // beginning a track that the lost output had stopped already.
+            self.control(track, &[Command::Stop, Command::Status])?;
+            (track.interrupted, track.want_paused, track.asked) = (Some(BLUETOOTH_OFF), true, None);
         }
         Ok(())
     }
 
-    /// Asks for the track back.
-    fn release(&mut self, track: &mut Track) {
-        let before = self.port.status().ok().flatten().map(|s| s.token);
-        if let Err(e) = self.port.send(&[Command::Stop, Command::Status]) {
-            log::warn!("read-along: {e:#}");
+    /// Another client has the daemon.
+    fn taken(&self, track: &Track) -> bool {
+        self.port.status().ok().flatten().is_some_and(|s| theirs(track, &s))
+    }
+
+    /// Sends what touches what plays, unless that is another client's now: the
+    /// next `status` says so.
+    fn control(&self, track: &Track, commands: &[Command]) -> Result<()> {
+        if self.taken(track) {
+            return Ok(());
         }
-        track.phase = Phase::Releasing(before);
+        self.port.send(commands)
+    }
+
+    /// Asks for the track back. Another client's audio is left alone: the
+    /// track is free already.
+    fn release(&mut self, track: &mut Track) {
+        let mut before = None;
+        if !self.taken(track) {
+            before = self.port.status().ok().flatten().map(|s| s.token);
+            if let Err(e) = self.port.send(&[Command::Stop, Command::Status]) {
+                log::warn!("read-along: {e:#}");
+            }
+        }
+        (track.phase, track.since) = (Phase::Releasing(before), Instant::now());
     }
 
     /// A publication since `stop` shows the file is free, or the daemon went.
@@ -505,7 +633,8 @@ impl Kinamp {
         }
         let Ok(Some(status)) = self.port.status() else { return false };
         let ours = Path::new(&status.path) == track.audio;
-        Some(status.token) != before && (ours && status.state == Daemon::Stopped || !ours && !status.path.is_empty())
+        let gone = !ours && !status.path.is_empty() || theirs(track, &status);
+        Some(status.token) != before && (ours && status.state == Daemon::Stopped || gone)
     }
 
     /// Drops what was written for a track the daemon doesn't hold.
@@ -548,13 +677,14 @@ impl Kinamp {
         let state = match track.phase {
             Phase::Starting | Phase::Claiming | Phase::Loading | Phase::Releasing(_) => State::Loading,
             Phase::Ended => State::Ended,
-            Phase::Active if track.interrupted || track.daemon == Some(Daemon::Paused) => State::Paused,
+            Phase::Active if track.interrupted.is_some() || track.daemon == Some(Daemon::Paused) => State::Paused,
             Phase::Active => State::Playing,
         };
         Status {
             state,
             position: Some(track.position),
-            duration: track.duration,
+            // Where it is wrong, seeks and the bar go by the narration's.
+            duration: track.duration.and(length(track)),
             interrupted: track.interrupted,
             ..Status::default()
         }
@@ -579,17 +709,20 @@ impl Adapter for Kinamp {
 
     fn set_paused(&mut self, paused: bool) -> Result<()> {
         // Still without output, the interruption stands.
-        if !paused && self.track.as_ref().is_some_and(|t| t.interrupted) && self.bluetooth_off() {
+        if !paused && self.track.as_ref().is_some_and(|t| t.interrupted.is_some()) && self.bluetooth_off() {
             return Ok(());
         }
         let Some(mut track) = self.track.take() else { bail!("no track is open") };
         track.want_paused = paused;
         let mut result = Ok(());
-        if !paused && track.interrupted {
-            track.interrupted = false;
-            if track.daemon == Some(Daemon::Stopped) {
-                result = self.resume(&mut track);
+        if !paused && track.interrupted.take().is_some() {
+            // Some of what was lost is heard again.
+            if let Some(at) = track.lost {
+                (track.position, track.target) = ((at - REPLAY).max(0.0), (at - REPLAY).max(0.0));
             }
+            // Its `stop` may not have been seen yet; `seek` follows it anyway.
+            track.daemon = Some(Daemon::Stopped);
+            result = self.resume(&mut track);
         }
         if result.is_ok() && track.phase == Phase::Active {
             result = self.reconcile(&mut track);
@@ -608,19 +741,23 @@ impl Adapter for Kinamp {
 
     fn seek(&mut self, position: f64) -> Result<()> {
         let Some(track) = &mut self.track else { bail!("no track is open") };
-        (track.target, track.position) = (position, position);
+        (track.target, track.position, track.lost) = (position, position, None);
         if !track.claimed || matches!(track.phase, Phase::Ended | Phase::Releasing(_)) {
             return Ok(());
         }
-        let to = position.floor().min(last_second(track.duration));
-        let held = track.interrupted
+        let to = position.floor().min(last_second(length(track)));
+        let held = track.interrupted.is_some()
             || track.daemon == Some(Daemon::Stopped)
             || track.daemon == Some(Daemon::Paused) && !track.capable;
         track.seek = Some(Seek { to, sent: (!held).then(Instant::now) });
         if held {
             return Ok(());
         }
-        self.port.send(&[Command::Seek(to as u64)])
+        let seek = [Command::Seek(to as u64)];
+        match &self.track {
+            Some(track) => self.control(track, &seek),
+            None => Ok(()),
+        }
     }
 
     fn stop(&mut self) -> Result<()> {
@@ -646,11 +783,17 @@ impl Adapter for Kinamp {
         self.report()
     }
 
+    fn narrated_until(&mut self, end: f64) {
+        if let Some(track) = &mut self.track {
+            track.narrated = Some(end);
+        }
+    }
+
     fn set_speed(&mut self, speed: f64) -> Result<()> {
         self.speed = speed;
         match &self.track {
             Some(t) if t.claimed && t.capable && matches!(t.phase, Phase::Loading | Phase::Active) => {
-                self.port.send(&[Command::Speed(speed)])
+                self.control(t, &[Command::Speed(speed)])
             }
             // It goes with the next `load`.
             _ => Ok(()),
@@ -673,20 +816,9 @@ impl Adapter for Kinamp {
         })
     }
 
-    /// Waits, briefly, to see KinAMP let the track go.
     fn close(&mut self) -> bool {
         let _ = self.stop();
-        let (start, wait) = (Instant::now(), self.setup.timeouts.release);
-        let mut unstuck = false;
-        while self.track.is_some() && start.elapsed() < wait {
-            // Never heard since `load`: it may be stuck.
-            if !unstuck && start.elapsed() > wait / 2 && self.track.as_ref().is_some_and(|t| t.supported.is_none()) {
-                unstuck = true;
-                self.unstick();
-            }
-            self.step();
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        self.wait_release();
         self.failure = None;
         let released = self.track.take().is_none();
         if !released {

@@ -280,33 +280,138 @@ fn lost_bluetooth_pauses_and_start_carries_on() {
     rig.expect(&["load", "strategy 0", "index 0", "seek 20"]);
     rig.bluetooth.store(false, Ordering::SeqCst);
     let status = rig.until("an interruption", |s| s.state == State::Paused);
-    assert!(status.interrupted);
-    rig.expect(&["pause"]);
+    assert_eq!(status.interrupted, Some(BLUETOOTH_OFF));
+    // Not `pause`, a toggle that would start a track that had stopped already.
+    rig.expect(&["stop"]);
     rig.player.set_paused(false).unwrap();
     let status = rig.settle();
-    assert!(status.interrupted && status.state == State::Paused);
+    assert!(status.interrupted.is_some() && status.state == State::Paused);
     rig.expect(&[]);
     rig.bluetooth.store(true, Ordering::SeqCst);
     rig.player.set_paused(false).unwrap();
     let status = rig.at(State::Playing, 20.0);
-    assert!(!status.interrupted);
+    assert_eq!(status.interrupted, None);
+    rig.expect(&["seek 20"]);
 
-    // KinAMP may stop by itself first: that isn't the end.
-    let mut rig = Rig::with(false, Timeouts { output_check: Duration::from_secs(60), ..timeouts() });
+    // KinAMP may have stopped already without saying so: the place stays.
+    let mut rig = Rig::with(false, Timeouts { output_check: Duration::from_millis(50), ..timeouts() });
     let track = rig.track("a.mp3", 100.0);
     rig.player.open(&track, 20.0, false, 1.0).unwrap();
     rig.at(State::Playing, 20.0);
     rig.expect(&["load", "strategy 0", "index 0", "seek 20"]);
+    rig.fake.advance(30.0);
+    rig.at(State::Playing, 50.0);
+    rig.sent();
+    rig.fake.lose_output();
+    std::thread::sleep(Duration::from_millis(10));
     rig.bluetooth.store(false, Ordering::SeqCst);
-    rig.fake.client("stop");
-    let status = rig.until("an interruption", |s| s.state == State::Paused);
-    assert!(status.interrupted);
-    rig.expect(&["stop"]);
+    std::thread::sleep(Duration::from_millis(60));
+    let status = rig.settle();
+    assert_eq!((status.state, status.position), (State::Paused, Some(50.0)));
+    assert!(!rig.sent().contains(&"pause".to_owned()));
+}
+
+#[test]
+fn output_lost_with_the_radio_on_pauses_and_keeps_the_place() {
+    let mut rig = Rig::new(false);
+    let track = rig.track("a.mp3", 100.0);
+    rig.player.open(&track, 20.0, false, 1.0).unwrap();
+    rig.player.narrated_until(99.0);
+    rig.at(State::Playing, 20.0);
+    rig.expect(&["load", "strategy 0", "index 0", "seek 20"]);
+    rig.fake.advance(10.0);
+    rig.at(State::Playing, 30.0);
+    rig.sent();
+    rig.fake.set_no_output(true);
+    let status = rig.until("anything else", |s| s.state != State::Playing);
+    assert_eq!((status.state, status.position, status.interrupted), (State::Paused, Some(30.0), Some(AUDIO_STOPPED)));
+    assert_eq!(rig.settle().position, Some(30.0));
+    rig.expect(&[]);
+
+    // Play, from a little before, while there is still no output.
+    rig.player.set_paused(false).unwrap();
+    rig.until("an interruption again", |s| s.state == State::Paused);
+    assert_eq!(rig.settle().position, Some(30.0));
+    rig.expect(&["seek 25"]);
+
+    // A later try that stops short of the spot lost the output again.
+    rig.fake.set_no_output(false);
+    rig.player.set_paused(false).unwrap();
+    rig.at(State::Playing, 25.0);
+    rig.fake.advance(4.0);
+    rig.at(State::Playing, 29.0);
+    rig.fake.lose_output();
+    let status = rig.until("anything else", |s| s.state != State::Playing);
+    assert_eq!((status.state, status.position), (State::Paused, Some(30.0)));
+
+    rig.player.set_paused(false).unwrap();
+    rig.at(State::Playing, 25.0);
+    rig.fake.advance(20.0);
+    rig.at(State::Playing, 45.0);
+
+    // Past that spot it is forgotten: nothing jumps back to it later.
+    rig.bluetooth.store(false, Ordering::SeqCst);
+    rig.until("an interruption", |s| s.state == State::Paused);
     rig.bluetooth.store(true, Ordering::SeqCst);
     rig.player.set_paused(false).unwrap();
-    let status = rig.at(State::Playing, 20.0);
-    assert!(!status.interrupted);
-    rig.expect(&["seek 20"]);
+    rig.at(State::Playing, 45.0);
+}
+
+#[test]
+fn an_end_is_told_apart_however_wrong_the_reported_length_is() {
+    // Longer than the track: the narration says where it ends.
+    let mut rig = Rig::new(false);
+    let track = rig.dir.path().join("long.mp3");
+    write(&track, "100/90");
+    rig.player.open(&track, 80.0, false, 1.0).unwrap();
+    rig.player.narrated_until(90.0);
+    rig.at(State::Playing, 80.0);
+    rig.expect(&["load", "strategy 0", "index 0", "seek 80"]);
+    rig.fake.advance(9.0);
+    rig.at(State::Playing, 89.0);
+    rig.fake.advance(2.0);
+    rig.until("the end", |s| s.state == State::Ended);
+
+    // Shorter: audio past it proves it wrong, so lost output isn't the end.
+    let mut rig = Rig::new(false);
+    let track = rig.dir.path().join("short.mp3");
+    write(&track, "80/100");
+    rig.player.open(&track, 70.0, false, 1.0).unwrap();
+    rig.player.narrated_until(100.0);
+    rig.at(State::Playing, 70.0);
+    rig.expect(&["load", "strategy 0", "index 0", "seek 70"]);
+    rig.fake.advance(15.0);
+    rig.at(State::Playing, 85.0);
+    rig.fake.lose_output();
+    let status = rig.until("anything else", |s| s.state != State::Playing);
+    assert_eq!((status.state, status.position, status.duration), (State::Paused, Some(85.0), Some(100.0)));
+    rig.sent();
+    rig.player.set_paused(false).unwrap();
+    rig.at(State::Playing, 80.0);
+    rig.expect(&["seek 80"]);
+    rig.fake.advance(19.0);
+    rig.at(State::Playing, 99.0);
+    rig.fake.advance(2.0);
+    rig.until("the end", |s| s.state == State::Ended);
+
+    // With neither length right, Play doesn't stop at the same spot for ever:
+    // playing up to it again is the end.
+    let mut rig = Rig::new(false);
+    let track = rig.dir.path().join("both.mp3");
+    write(&track, "100/90");
+    rig.player.open(&track, 80.0, false, 1.0).unwrap();
+    rig.at(State::Playing, 80.0);
+    rig.expect(&["load", "strategy 0", "index 0", "seek 80"]);
+    rig.fake.advance(9.0);
+    rig.at(State::Playing, 89.0);
+    rig.fake.advance(2.0);
+    rig.until("an interruption", |s| s.state == State::Paused);
+    rig.player.set_paused(false).unwrap();
+    rig.at(State::Playing, 84.0);
+    rig.fake.advance(5.0);
+    rig.at(State::Playing, 89.0);
+    rig.fake.advance(2.0);
+    rig.until("the end", |s| s.state == State::Ended);
 }
 
 #[test]
@@ -344,18 +449,20 @@ fn other_audio_or_no_bluetooth_is_refused_before_anything_is_sent() {
 #[test]
 fn a_daemon_stuck_on_a_track_it_cant_decode_is_freed_and_releases_it() {
     let mut rig = Rig::new(false);
-    let track = rig.track("opus.mp4", 8.0);
-    rig.player.open(&track, 0.0, false, 1.0).unwrap();
+    let track = rig.track("opus.mp4", 80.0);
+    // Resuming: the `seek` queued behind the start sticks it a second time.
+    rig.player.open(&track, 12.0, false, 1.0).unwrap();
     let status = rig.until("the timeout", |s| s.state == State::Error);
     assert!(!status.recoverable);
     assert_eq!(status.error.as_deref(), Some(NO_AUDIO));
+    // Freed at once: it holds nothing and hears others again.
+    rig.expect(&["load", "strategy 0", "index 0", "seek 12", "stop"]);
     assert!(rig.player.close(), "the stop got through");
     assert_eq!(rig.playlists(), 0);
-    rig.expect(&["load", "strategy 0", "index 0", "stop"]);
 }
 
 #[test]
-fn a_daemon_that_goes_ends_narration_and_one_that_wont_answer_keeps_the_file() {
+fn a_daemon_that_goes_or_falls_silent_ends_narration_and_may_keep_the_file() {
     let mut rig = Rig::new(false);
     let track = rig.track("a.mp3", 100.0);
     rig.player.open(&track, 0.0, false, 1.0).unwrap();
@@ -365,15 +472,84 @@ fn a_daemon_that_goes_ends_narration_and_one_that_wont_answer_keeps_the_file() {
     assert_eq!((status.error.as_deref(), status.recoverable), (Some(GONE), false));
     assert!(rig.player.close());
 
+    // Silent while playing, then silent to a `stop`.
+    for stop in [false, true] {
+        let mut rig = Rig::new(false);
+        let track = rig.track("a.mp3", 100.0);
+        rig.player.open(&track, 0.0, false, 1.0).unwrap();
+        rig.at(State::Playing, 0.0);
+        rig.fake.ignore_commands();
+        if stop {
+            rig.player.stop().unwrap();
+        }
+        let started = Instant::now();
+        let status = rig.until("giving up", |s| s.state == State::Error);
+        assert_eq!((status.error.as_deref(), status.recoverable), (Some(SILENT), false), "stop: {stop}");
+        assert!(started.elapsed() >= Duration::from_millis(900), "a slow answer is waited for");
+        let started = Instant::now();
+        assert!(!rig.player.close());
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert_eq!(rig.playlists(), 1);
+    }
+}
+
+#[test]
+fn a_daemon_slow_to_answer_or_to_know_the_length_is_waited_for() {
     let mut rig = Rig::new(false);
     let track = rig.track("a.mp3", 100.0);
+    rig.fake.set_length_hidden(true);
     rig.player.open(&track, 0.0, false, 1.0).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(rig.settle().state, State::Loading);
+    rig.fake.set_length_hidden(false);
     rig.at(State::Playing, 0.0);
-    rig.fake.ignore_commands();
-    let started = Instant::now();
-    assert!(!rig.player.close());
-    assert!(started.elapsed() >= Duration::from_secs(1) && started.elapsed() < Duration::from_secs(4));
-    assert_eq!(rig.playlists(), 1);
+    // A seek in a long MP3 has KinAMP read all of it first.
+    rig.fake.slow_next_seek(Duration::from_millis(600));
+    rig.player.seek(40.0).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(rig.settle().state, State::Playing);
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(rig.settle().state, State::Playing);
+}
+
+#[test]
+fn a_daemon_another_client_takes_over_is_left_to_it() {
+    // Noticed by the player's poll, by a command to it, and by Stop.
+    for first in ["poll", "command", "stop"] {
+        let mut rig = Rig::new(false);
+        let track = rig.track("a.mp3", 100.0);
+        rig.player.open(&track, 0.0, false, 1.0).unwrap();
+        rig.at(State::Playing, 0.0);
+        rig.settle();
+        rig.sent();
+        let theirs = rig.track("theirs.mp3", 100.0);
+        let playlist = rig.dir.path().join("theirs.m3u");
+        std::fs::write(&playlist, format!("{}\n", theirs.display())).unwrap();
+        rig.fake.client(&format!("load {}\nindex 0", playlist.display()));
+        while Port::new(rig.dir.path()).status().unwrap().unwrap().path != theirs.to_str().unwrap() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        match first {
+            "command" => {
+                rig.player.set_paused(true).unwrap();
+                rig.player.seek(5.0).unwrap();
+                rig.player.set_speed(2.0).unwrap();
+            }
+            "stop" => rig.player.stop().unwrap(),
+            _ => {}
+        }
+        if first == "stop" {
+            rig.until("release", |s| s.state == State::Idle);
+        } else {
+            let status = rig.until("the takeover", |s| s.state == State::Error);
+            assert_eq!(status.error.as_deref(), Some(TAKEN), "{first}");
+        }
+        assert!(rig.player.close(), "their audio doesn't hold the file");
+        rig.settle();
+        rig.expect(&["load", "index 0"]);
+        rig.published(Daemon::Playing);
+        assert_eq!(rig.playlists(), 1, "only theirs");
+    }
 }
 
 #[test]
