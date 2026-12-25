@@ -25,6 +25,8 @@ struct Shared {
     /// Publications to leave out: a new one can be told from the last only by
     /// the status file's inode, time and size, which can all come round again.
     unseen: AtomicU8,
+    /// `playback_strategy`: 0 plays on, 1 repeats.
+    strategy: AtomicU8,
 }
 
 pub struct Daemon {
@@ -98,10 +100,11 @@ impl Player {
         // Nothing decodes such a track, so its length is unknown too.
         let duration = if self.stuck_on(&self.name()) { 0.0 } else { self.duration() };
         let mut status = format!(
-            "pid={}\nstate={state}\nmode=music\ndaemon=1\nindex={}\ncount={}\npath={}\ntitle=A = B\npos={}\ndur={}\n",
+            "pid={}\nstate={state}\nmode=music\ndaemon=1\nindex={}\ncount={}\nstrategy={}\npath={}\ntitle=A = B\npos={}\ndur={}\n",
             std::process::id(),
             self.index,
             self.playlist.len(),
+            self.shared.strategy.load(Ordering::SeqCst),
             self.name(),
             self.position() as i64,
             duration as i64,
@@ -201,6 +204,12 @@ impl Player {
                 (self.index, self.playing, self.paused) = (-1, false, false);
                 self.publish();
             }
+            "strategy" => {
+                if let Ok(strategy @ 0..=2) = arg.parse() {
+                    self.shared.strategy.store(strategy, Ordering::SeqCst);
+                }
+                self.publish();
+            }
             "status" => self.publish(),
             "quit" => self.shared.quit.store(true, Ordering::SeqCst),
             _ => {}
@@ -214,7 +223,12 @@ impl Player {
                 self.last = self.duration();
             }
             (self.playing, self.paused) = (false, false);
-            self.publish();
+            if self.shared.strategy.load(Ordering::SeqCst) == 1 {
+                // Repeat wraps a list of one to its start.
+                self.play_index(0);
+            } else {
+                self.publish();
+            }
         }
     }
 }
@@ -281,6 +295,11 @@ impl Daemon {
 
     pub fn drop_publications(&self, count: u8) {
         self.shared.unseen.store(count, Ordering::SeqCst);
+    }
+
+    /// A saved Repeat, as `.kinamp.conf` gives it to a daemon.
+    pub fn repeat(&self) {
+        self.shared.strategy.store(1, Ordering::SeqCst);
     }
 
     /// Another client's commands.

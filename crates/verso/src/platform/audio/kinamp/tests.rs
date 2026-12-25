@@ -144,7 +144,7 @@ fn stock_kinamp_loads_pauses_seeks_and_lets_go() {
     let status = rig.at(State::Playing, 12.6);
     assert_eq!(status.duration, Some(100.0));
     assert!(!rig.player.supports_speed());
-    rig.expect(&["load", "index 0", "seek 12"]);
+    rig.expect(&["load", "strategy 0", "index 0", "seek 12"]);
     assert_eq!(rig.playlists(), 1);
     rig.fake.advance(3.4);
     rig.at(State::Playing, 15.0);
@@ -202,7 +202,7 @@ fn the_speed_fork_resumes_with_play_only_where_it_changes_speed() {
     rig.player.open(&track, 0.0, false, 1.5).unwrap();
     rig.at(State::Playing, 0.0);
     assert!(rig.player.supports_speed());
-    rig.expect(&["load", "speed 1.5", "index 0"]);
+    rig.expect(&["load", "strategy 0", "speed 1.5", "index 0"]);
     rig.fake.advance(2.0);
     rig.at(State::Playing, 3.0);
     rig.player.set_paused(true).unwrap();
@@ -236,7 +236,7 @@ fn the_speed_fork_resumes_with_play_only_where_it_changes_speed() {
     rig.player.set_paused(true).unwrap();
     rig.at(State::Paused, 5.0);
     rig.fake.advance(30.0);
-    rig.expect(&["load", "speed 1", "index 0", "pause"]);
+    rig.expect(&["load", "strategy 0", "speed 1", "index 0", "pause"]);
     rig.player.set_paused(false).unwrap();
     rig.at(State::Playing, 5.0);
     rig.fake.advance(1.0);
@@ -248,9 +248,11 @@ fn the_speed_fork_resumes_with_play_only_where_it_changes_speed() {
 fn the_end_of_a_track_releases_it_for_the_next() {
     let mut rig = Rig::new(false);
     let (first, second) = (rig.track("a.mp3", 8.0), rig.track("b.mp3", 8.0));
+    // A saved Repeat would play the track over and never end it.
+    rig.fake.repeat();
     rig.player.open(&first, 6.0, false, 1.0).unwrap();
     rig.at(State::Playing, 6.0);
-    rig.expect(&["load", "index 0", "seek 6"]);
+    rig.expect(&["load", "strategy 0", "index 0", "seek 6"]);
     rig.fake.advance(3.0);
     // Stopped, at an old position: the end.
     rig.until("the end", |s| s.state == State::Ended);
@@ -263,7 +265,7 @@ fn the_end_of_a_track_releases_it_for_the_next() {
     assert_eq!(rig.playlists(), 0);
     rig.player.open(&second, 0.0, false, 1.0).unwrap();
     rig.at(State::Playing, 0.0);
-    rig.expect(&["load", "index 0"]);
+    rig.expect(&["load", "strategy 0", "index 0"]);
     assert!(rig.player.close(), "a playing track is let go");
     rig.expect(&["stop"]);
     assert_eq!(rig.playlists(), 0);
@@ -275,7 +277,7 @@ fn lost_bluetooth_pauses_and_start_carries_on() {
     let track = rig.track("a.mp3", 100.0);
     rig.player.open(&track, 20.0, false, 1.0).unwrap();
     rig.at(State::Playing, 20.0);
-    rig.expect(&["load", "index 0", "seek 20"]);
+    rig.expect(&["load", "strategy 0", "index 0", "seek 20"]);
     rig.bluetooth.store(false, Ordering::SeqCst);
     let status = rig.until("an interruption", |s| s.state == State::Paused);
     assert!(status.interrupted);
@@ -294,7 +296,7 @@ fn lost_bluetooth_pauses_and_start_carries_on() {
     let track = rig.track("a.mp3", 100.0);
     rig.player.open(&track, 20.0, false, 1.0).unwrap();
     rig.at(State::Playing, 20.0);
-    rig.expect(&["load", "index 0", "seek 20"]);
+    rig.expect(&["load", "strategy 0", "index 0", "seek 20"]);
     rig.bluetooth.store(false, Ordering::SeqCst);
     rig.fake.client("stop");
     let status = rig.until("an interruption", |s| s.state == State::Paused);
@@ -349,7 +351,7 @@ fn a_daemon_stuck_on_a_track_it_cant_decode_is_freed_and_releases_it() {
     assert_eq!(status.error.as_deref(), Some(NO_AUDIO));
     assert!(rig.player.close(), "the stop got through");
     assert_eq!(rig.playlists(), 0);
-    rig.expect(&["load", "index 0", "stop"]);
+    rig.expect(&["load", "strategy 0", "index 0", "stop"]);
 }
 
 #[test]
@@ -495,7 +497,7 @@ fn only_a_dead_versos_own_track_in_the_same_daemon_is_taken_back() {
     record(dead, &me, &left);
     rig.player.open(&track, 0.0, false, 1.0).unwrap();
     rig.at(State::Playing, 0.0);
-    rig.expect(&["stop", "load", "index 0"]);
+    rig.expect(&["stop", "load", "strategy 0", "index 0"]);
     assert!(!playlist.exists());
     assert!(std::fs::read_to_string(&records).unwrap().contains("a.mp3"));
 }
@@ -545,6 +547,8 @@ fn real_kinamp() {
     let kinamp = dir.path().join("kinamp");
     std::fs::create_dir_all(&kinamp).unwrap();
     std::os::unix::fs::symlink(binary, kinamp.join("KinAMP-minimal-pw2")).unwrap();
+    // A saved Repeat, which the daemon reads where it runs.
+    write(&kinamp.join(".kinamp.conf"), "playback_strategy=1\n");
     let mut player = Kinamp::new(Setup {
         audio_pipe: PathBuf::from("/tmp/kinamp_audio_pipe"),
         launch: Box::new(Install::launch),

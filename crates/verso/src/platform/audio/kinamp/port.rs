@@ -17,6 +17,8 @@ const MAX_STATUS: u64 = 16 * 1024;
 pub enum Command<'a> {
     /// Stages an M3U playlist without starting it.
     Load(&'a Path),
+    /// Neither Repeat nor Shuffle, whatever `.kinamp.conf` saved.
+    PlayThrough,
     /// Plays the playlist's first entry.
     Play0,
     Play,
@@ -41,6 +43,7 @@ fn encode(commands: &[Command]) -> Result<Vec<u8>> {
                 ensure!(!path.contains(['\0', '\r', '\n']), "the playlist path has a control character");
                 format!("load {path}")
             }
+            Command::PlayThrough => "strategy 0".into(),
             Command::Play0 => "index 0".into(),
             Command::Play => "play".into(),
             Command::Pause => "pause".into(),

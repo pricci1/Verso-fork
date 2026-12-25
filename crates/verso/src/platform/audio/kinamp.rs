@@ -20,6 +20,8 @@
 //!   doesn't mark the clip before it.
 //! - An end of track, an external stop and lost output all read as stopped.
 //!   With Bluetooth off it is an interruption; otherwise the end.
+//! - A saved Repeat or Shuffle would keep it from ever ending, so each claim
+//!   sets `strategy 0`.
 //! - A track it can't decode can leave it stuck opening its audio pipe,
 //!   deaf to every command. Opening that pipe lets it go on.
 
@@ -365,7 +367,7 @@ impl Kinamp {
         track.capable = status.speed_capable;
         self.capable.set(Some(track.capable));
 
-        let mut commands = vec![Command::Load(&playlist)];
+        let mut commands = vec![Command::Load(&playlist), Command::PlayThrough];
         if track.capable {
             commands.push(Command::Speed(self.speed));
         }
