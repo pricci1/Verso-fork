@@ -3,7 +3,8 @@
 //! Children: `replies` (engine replies and requests), `paging` (turns, jumps,
 //! links), `gesture` (touches), `screen` (`impl Screen`, `draw`), `marks`
 //! (highlights, notes, bookmarks), `menu_sync` (menu and text sheets), `lookup`,
-//! `search`, `koreader`, `readalong`, `narration_bar` and `lifecycle`;
+//! `search`, `koreader`, `readalong`, `narration_bar`, `narration_prompt` and
+//! `lifecycle`;
 //! `rg -n '^//!'` lists the rest.
 mod annotations;
 mod bars;
@@ -19,6 +20,7 @@ mod lookup;
 mod marks;
 mod menu_sync;
 mod narration_bar;
+mod narration_prompt;
 mod paging;
 mod readalong;
 mod replies;
@@ -278,6 +280,8 @@ enum Overlay {
     ImageViewer(Box<ImageViewer>),
     /// Installing a module a lookup offered.
     Install(Box<ModuleSheet>),
+    /// Why Read along couldn't start, or stopped.
+    Narration(Box<narration_prompt::NarrationPrompt>),
 }
 impl Reader {
     pub fn book_id(&self) -> &str {
@@ -449,9 +453,10 @@ fn file_title(path: &std::path::Path) -> String {
 
 /// The reader's own sheets, for `screens/fit_tests.rs`.
 #[cfg(test)]
-pub(super) fn fit_samples(t: &Theme, screen: Rect) -> Vec<crate::ui::fit::Parts> {
+pub(super) fn fit_samples(t: &Theme, screen: Rect, text: &mut crate::gfx::TextRenderer) -> Vec<crate::ui::fit::Parts> {
     let mut samples = end::fit_samples(t, screen);
     samples.extend(koreader::fit_samples(t, screen));
+    samples.extend(narration_prompt::fit_samples(t, screen, text));
     samples
 }
 

@@ -554,6 +554,13 @@ impl Reader {
                     }
                 }
             }
+            Overlay::Narration(prompt) => {
+                if prompt.on_gesture(&g) {
+                    self.overlay = Overlay::None;
+                    self.update_narration(cx);
+                }
+                cx.redraw();
+            }
             Overlay::End(sheet) => {
                 // A backward page turn closes it and turns back.
                 if let Gesture::Swipe { dir: Direction::Right, .. } = g {

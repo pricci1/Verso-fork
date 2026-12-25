@@ -73,6 +73,36 @@ pub trait Adapter {
     fn close(&mut self) -> bool;
 }
 
+/// What plays narration here.
+pub enum Found {
+    KinAmp {
+        dir: std::path::PathBuf,
+        speed: bool,
+    },
+    /// No KinAMP is installed.
+    Missing,
+    /// The simulator's.
+    #[cfg(feature = "desktop")]
+    Simulator {
+        name: &'static str,
+    },
+}
+
+/// Looks for the player, for Settings. Reads files, so off the UI thread.
+pub fn found() -> Found {
+    #[cfg(feature = "desktop")]
+    match SIM.load(Ordering::Relaxed) {
+        x if x == Sim::Mpv as u8 => return Found::Simulator { name: "mpv" },
+        x if x == Sim::Script as u8 => return Found::Simulator { name: "the silent scripted player" },
+        _ => {}
+    }
+    let setup = kinamp::Setup::device();
+    match kinamp::Install::find(&setup.dirs, &setup.root) {
+        Some(install) => Found::KinAmp { speed: install.speed(), dir: install.dir },
+        None => Found::Missing,
+    }
+}
+
 /// Verso is leaving: a KinAMP it started and that is idle quits.
 pub fn on_exit() {
     #[cfg(feature = "desktop")]

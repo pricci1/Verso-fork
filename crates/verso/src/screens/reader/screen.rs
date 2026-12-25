@@ -251,6 +251,7 @@ impl Screen for Reader {
             Overlay::RemoveBookmark(confirm) => confirm.draw(cx),
             Overlay::Install(sheet) => sheet.draw(cx),
             Overlay::End(sheet) => sheet.draw(cx),
+            Overlay::Narration(prompt) => prompt.draw(cx),
             Overlay::ImageViewer(_) => {}
         }
         // Without a page, the centred message above is the only one.

@@ -610,3 +610,31 @@ fn only_a_turn_playback_carries_onto_the_last_page_finishes_the_book() {
     assert_eq!(status(&mut book), (true, false));
     remove_store("narration-finished");
 }
+
+#[test]
+fn a_failed_start_explains_itself_over_the_bar() {
+    let mut book = Book::new("narration-prompt");
+    book.bar_open();
+    let message = |book: &Book| match &book.r.overlay {
+        Overlay::Narration(prompt) => prompt.message().to_owned(),
+        _ => panic!("no prompt"),
+    };
+    let fail = |book: &mut Book, state, error: &str| {
+        book.status.error = Some(error.into());
+        book.status.errors += 1;
+        book.play(state, None, 0);
+    };
+    fail(&mut book, State::Idle, "KinAMP is playing other audio. Stop it, then press Start again.");
+    assert_eq!(message(&book), "KinAMP is playing other audio. Stop it, then press Start again.");
+    assert!(book.r.narration.book.bar.is_some(), "Start is still there");
+    draw_reader(&mut book.r, &book.theme);
+    let Overlay::Narration(prompt) = &book.r.overlay else { panic!("no prompt") };
+    let ok = prompt.ok_rect().center();
+    tap_at(&mut book.r, &book.theme, ok);
+    assert!(matches!(book.r.overlay, Overlay::None));
+
+    // Once claimed, only reopening helps.
+    fail(&mut book, State::Error, "unable to seek audio: broken");
+    assert_eq!(message(&book), "Unable to seek audio: broken. Reopen the book to try again.");
+    remove_store("narration-prompt");
+}

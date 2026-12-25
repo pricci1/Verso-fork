@@ -19,6 +19,7 @@
 //! the mark first and draws it with the new page.
 
 use super::narration_bar::{self, BarEvent, BarState, NarrationBar, View};
+use super::narration_prompt::NarrationPrompt;
 use super::{EventCx, Overlay, Reader};
 use crate::document::thread::{Command, Passage, ReadAlongQuery, ReadAlongResult};
 use crate::document::{TextLine, TextRange};
@@ -179,11 +180,17 @@ impl Reader {
         let status = self.narration.update.status.clone();
         if status.errors != self.narration.book.errors {
             self.narration.book.errors = status.errors;
-            // A terminal error's reason stays on the bar.
-            match (&status.error, status.state) {
-                (Some(_), State::Error) => cx.toast("Read along stopped. Reopen the book to try again.", None),
-                (Some(error), _) => cx.toast(error.clone(), None),
-                (None, _) => {}
+            if let Some(error) = &status.error {
+                let failed = matches!(status.state, State::Error | State::Idle);
+                // Something already open over the page stays.
+                if failed && matches!(self.overlay, Overlay::None) {
+                    let over = status.state == State::Error;
+                    let prompt = NarrationPrompt::new(cx.theme, self.screen, error, over);
+                    self.overlay = Overlay::Narration(Box::new(prompt));
+                    cx.redraw();
+                } else {
+                    cx.toast(error.clone(), None);
+                }
             }
         }
         if !engaged(status.state) {
@@ -733,7 +740,8 @@ impl Reader {
     /// Another sheet or the search bar takes the narration bar's place. Also
     /// checked as a frame is drawn, so the first one under a sheet is right.
     pub(super) fn close_covered_bar(&mut self) -> bool {
-        let covered = !matches!(self.overlay, Overlay::None) || self.search_bar.is_some();
+        let sheet = !matches!(self.overlay, Overlay::None | Overlay::Narration(_));
+        let covered = sheet || self.search_bar.is_some();
         covered && self.narration.book.bar.take().is_some()
     }
 

@@ -562,6 +562,16 @@ pub enum ScriptStep {
     Sleep,
 }
 
+/// The simulator's player: `VERSO_SIM_AUDIO`, else `otherwise`.
+#[cfg(feature = "desktop")]
+fn use_sim_audio(otherwise: audio::Sim) {
+    audio::use_sim(match std::env::var("VERSO_SIM_AUDIO").as_deref() {
+        Ok("mpv") => audio::Sim::Mpv,
+        Ok("kinamp") => audio::Sim::Kinamp,
+        _ => otherwise,
+    });
+}
+
 /// A platform without a window that plays `script`, saves what's on its
 /// "screen" to `path` as a PNG after every update, and then quits.
 /// `device`: the simulator preset from `--device`. It plays no sound:
@@ -574,11 +584,7 @@ pub fn open_headless(
 ) -> Result<Box<dyn Platform>> {
     #[cfg(feature = "desktop")]
     {
-        audio::use_sim(match std::env::var("VERSO_SIM_AUDIO").as_deref() {
-            Ok("mpv") => audio::Sim::Mpv,
-            Ok("kinamp") => audio::Sim::Kinamp,
-            _ => audio::Sim::Script,
-        });
+        use_sim_audio(audio::Sim::Script);
         Ok(Box::new(headless::Headless::new(path, script, sim_device::SimDevice::from_env(device)?)?))
     }
     #[cfg(feature = "kindle")]
@@ -592,7 +598,10 @@ pub fn open_headless(
 /// preset from `--device` (the Kindle ignores it).
 pub fn open(device: Option<&str>) -> Result<Box<dyn Platform>> {
     #[cfg(feature = "desktop")]
-    return Ok(Box::new(desktop::Desktop::open(sim_device::SimDevice::from_env(device)?)?));
+    {
+        use_sim_audio(audio::Sim::Mpv);
+        Ok(Box::new(desktop::Desktop::open(sim_device::SimDevice::from_env(device)?)?))
+    }
     #[cfg(feature = "kindle")]
     {
         let _ = device;

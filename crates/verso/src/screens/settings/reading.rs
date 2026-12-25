@@ -2,9 +2,13 @@
 //! the page buttons (on Kindles with buttons), KOReader's progress,
 //! confirming exit and Keyboard layouts; plus the Tap zones, Highlights and
 //! Keyboard layouts pages.
+use std::sync::mpsc;
+
 use crate::annotations::{Color, Style};
 use crate::geom::Rect;
 use crate::gfx::{HAlign, TextRenderer};
+use crate::platform::Waker;
+use crate::platform::audio::{self, Found};
 use crate::screens::{Action, EventCx};
 use crate::store::{Settings, Store, TapZones};
 use crate::ui::theme::{INK2, Theme};
@@ -289,7 +293,49 @@ impl Page for HighlightsPage {
     }
 }
 
-pub(super) struct ReadAlongPage(pub Store);
+/// Settings → Reading → Read along: the mark, and the player that was found.
+pub(super) struct ReadAlongPage {
+    store: Store,
+    /// The look for the player under way, and what it found.
+    check: Option<mpsc::Receiver<Found>>,
+    found: Option<Found>,
+}
+
+impl ReadAlongPage {
+    /// Without looking for the player, for search.
+    pub(super) fn new(store: Store) -> Self {
+        Self { store, check: None, found: None }
+    }
+
+    /// Looks for the player off the UI thread.
+    pub(super) fn opened(mut self, waker: Waker) -> Self {
+        let (found, check) = mpsc::channel();
+        let look = move || {
+            if found.send(audio::found()).is_ok() {
+                waker.wake();
+            }
+        };
+        match std::thread::Builder::new().name("verso-player-check".into()).spawn(look) {
+            Ok(_) => self.check = Some(check),
+            Err(e) => log::warn!("couldn't look for the player: {e}"),
+        }
+        self
+    }
+
+    fn player(&self) -> String {
+        let found = match &self.found {
+            None => "Player: looking…".into(),
+            Some(Found::Missing) => "Player: KinAMP isn’t installed.".into(),
+            Some(Found::KinAmp { dir, speed }) => {
+                let speed = if *speed { "can" } else { "can’t" };
+                format!("Player: KinAMP in {}. It {speed} change the playback speed.", dir.display())
+            }
+            #[cfg(feature = "desktop")]
+            Some(Found::Simulator { name }) => format!("Player: {name}."),
+        };
+        format!("{found} KinAMP is installed separately: see Read along in the user guide.")
+    }
+}
 
 impl Page for ReadAlongPage {
     fn id(&self) -> PageId {
@@ -298,20 +344,34 @@ impl Page for ReadAlongPage {
 
     fn sections(&self) -> Vec<Section> {
         use crate::store::NarrationMark;
-        let mark = self.0.settings().narration_mark;
-        vec![Section::new(vec![Row::choice(
-            "narration_mark",
-            "Narration mark",
-            NarrationMark::ALL.map(NarrationMark::name).to_vec(),
-            NarrationMark::ALL.iter().position(|&m| m == mark),
-        )])]
+        let mark = self.store.settings().narration_mark;
+        vec![
+            Section::new(vec![Row::choice(
+                "narration_mark",
+                "Narration mark",
+                NarrationMark::ALL.map(NarrationMark::name).to_vec(),
+                NarrationMark::ALL.iter().position(|&m| m == mark),
+            )]),
+            Section::new(vec![Row::text("player", self.player())]),
+        ]
     }
 
     fn on_row(&mut self, id: RowId, event: RowEvent, cx: &mut EventCx) -> Action {
         if let ("narration_mark", RowEvent::Choose(i)) = (id, event) {
-            save(&self.0, cx, "the narration mark", |s| s.narration_mark = crate::store::NarrationMark::ALL[i]);
+            save(&self.store, cx, "the narration mark", |s| s.narration_mark = crate::store::NarrationMark::ALL[i]);
         }
         Action::None
+    }
+
+    fn on_background(&mut self, cx: &mut EventCx) {
+        if let Some(found) = self.check.as_ref().and_then(|check| check.try_recv().ok()) {
+            (self.found, self.check) = (Some(found), None);
+            cx.redraw();
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.check.is_some()
     }
 }
 

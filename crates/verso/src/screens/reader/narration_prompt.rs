@@ -1,0 +1,78 @@
+//! Why Read along couldn't start or stopped, on a sheet: the messages are too
+//! long for a toast. It leaves the narration bar open, so that Start can be
+//! pressed again.
+
+use crate::geom::Rect;
+use crate::gfx::HAlign;
+use crate::screens::update::sheet;
+use crate::ui::gesture::Gesture;
+use crate::ui::theme::Theme;
+use crate::ui::widget::DrawCx;
+use crate::ui::widgets::{Button, ButtonKind, Sheet};
+
+pub(super) struct NarrationPrompt {
+    sheet: Sheet,
+    message: String,
+    text: Rect,
+    ok: Button,
+}
+
+impl NarrationPrompt {
+    /// `error` as the player or the coordinator gave it; `over`: narration
+    /// can't be started again until the book is reopened.
+    pub fn new(t: &Theme, screen: Rect, error: &str, over: bool) -> Self {
+        let mut letters = error.chars();
+        let mut message: String = letters.next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+        message.push_str(letters.as_str());
+        if !message.ends_with('.') {
+            message.push('.');
+        }
+        if over {
+            message.push_str(" Reopen the book to try again.");
+        }
+        let sheet = sheet("Read along", t.mm(58.0), screen, t);
+        let c = sheet.content(t);
+        let mut ok = Button::new("OK", ButtonKind::Primary);
+        ok.place(Rect::new(c.x, c.bottom() - t.margin - t.button_h, c.w, t.button_h), t);
+        let text = Rect { h: ok.rect().y - c.y - t.mm(2.0), ..c };
+        Self { sheet, message, text, ok }
+    }
+
+    #[cfg(test)]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    #[cfg(test)]
+    pub fn ok_rect(&self) -> Rect {
+        self.ok.rect()
+    }
+
+    pub fn draw(&self, cx: &mut DrawCx) {
+        self.sheet.draw(cx);
+        cx.paragraph(&self.message, cx.theme.body, self.text, HAlign::Left);
+        self.ok.draw(cx);
+    }
+
+    /// True when it should close.
+    pub fn on_gesture(&mut self, g: &Gesture) -> bool {
+        self.sheet.on_gesture(g) || self.ok.on_gesture(g)
+    }
+}
+
+/// The longest messages, for `screens/fit_tests.rs`.
+#[cfg(test)]
+pub(super) fn fit_samples(t: &Theme, screen: Rect, text: &mut crate::gfx::TextRenderer) -> Vec<crate::ui::fit::Parts> {
+    let longest = [
+        "KinAMP didn't start the audio. Stock KinAMP can't play Opus in MP4; the optional player can.",
+        "KinAMP isn't installed. Put it in the KinAMP folder on your Kindle, then press Start again.",
+        "No Bluetooth audio device is connected. Connect one, then press Start again.",
+    ];
+    longest
+        .map(|error| {
+            let p = NarrationPrompt::new(t, screen, error, true);
+            let needed = crate::ui::fit::text_h(text, &p.message, t.body, p.text.w);
+            crate::ui::fit::Parts::new("NarrationPrompt", p.sheet.rect(), [p.ok.rect()]).body(p.text, needed)
+        })
+        .into()
+}
