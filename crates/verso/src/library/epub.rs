@@ -39,20 +39,23 @@ pub fn entry<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str, limit: u64) ->
 }
 
 #[derive(Default, Debug)]
-pub(super) struct Node {
-    pub(super) name: String,
+pub(crate) struct Node {
+    pub(crate) name: String,
     attrs: BTreeMap<String, String>,
     text: String,
-    children: Vec<Node>,
+    pub(crate) children: Vec<Node>,
 }
 impl Node {
-    pub(super) fn attr(&self, name: &str) -> &str {
-        self.attrs.get(name).map(String::as_str).unwrap_or_default()
+    pub(crate) fn attribute(&self, name: &str) -> Option<&str> {
+        self.attrs.get(name).map(String::as_str)
     }
-    pub(super) fn find(&self, name: &str) -> Option<&Node> {
+    pub(crate) fn attr(&self, name: &str) -> &str {
+        self.attribute(name).unwrap_or_default()
+    }
+    pub(crate) fn find(&self, name: &str) -> Option<&Node> {
         self.children.iter().find(|n| n.name == name)
     }
-    pub(super) fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> {
+    pub(crate) fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> {
         self.children.iter().filter(move |n| n.name == name)
     }
     /// A manifest's items by id (the first of a repeated id), so a spine of
@@ -68,7 +71,7 @@ impl Node {
 fn local(name: &[u8]) -> String {
     String::from_utf8_lossy(name.rsplit(|&b| b == b':').next().unwrap_or_default()).into_owned()
 }
-fn xml(bytes: &[u8]) -> Result<Node> {
+pub(crate) fn xml(bytes: &[u8]) -> Result<Node> {
     let mut reader = Reader::from_reader(bytes);
     let mut stack = vec![Node::default()];
     let mut count = 0;
@@ -143,7 +146,7 @@ fn xml(bytes: &[u8]) -> Result<Node> {
 /// Resolve an archive-local URI, including percent-encoded UTF-8 and dot segments.
 pub fn resolve(base: &str, reference: &str) -> Result<String> {
     let reference = reference.split(['#', '?']).next().unwrap_or_default();
-    ensure!(!reference.contains(':'), "external cover resource");
+    ensure!(!reference.contains(':'), "external EPUB resource");
     // Some packagers write archive paths from the root ("/OEBPS/content.opf").
     let (base, reference) = reference.strip_prefix('/').map_or((base, reference), |rooted| ("", rooted));
     let mut decoded = Vec::new();

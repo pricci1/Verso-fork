@@ -27,7 +27,8 @@
 //! tell pages cached with the old paint apart.
 //! Text previews (`Command::Layout` with `preview`) use crengine's partial
 //! layout where the book allows it; the next full layout ends it, and any other
-//! command for that layout gets that full layout first. A prefetched page
+//! command that needs the page layout gets that full layout first; DOM-only
+//! fragment lookup is independent of it. A prefetched page
 //! yields to a turn queued behind it (dropped; the reader asks again) and
 //! to a `Close`, `Layout`, `Contrast`, `Hinting`, `Hide`, `Position` or `Panel` (a
 //! long-press's panel query) waiting behind the prefetches, and to what
@@ -139,6 +140,14 @@ pub enum Command {
     },
     /// Where a tapped link leads; replies with `Reply::Link`.
     Link(LinkRequest),
+    /// DOM-only lookup; unlike page geometry this also works during preview.
+    #[allow(dead_code)] // The read-along resolver will send this.
+    FragmentPosition {
+        generation: u64,
+        id: u64,
+        spine_index: usize,
+        fragment: String,
+    },
     /// Decodes an image for the viewer; replies with `Reply::Image`.
     Image(ImageRequest),
     /// Where a long-press on a comic page zooms (its panel, else its Grid
@@ -256,6 +265,12 @@ pub enum Reply {
     Link {
         request: LinkRequest,
         result: Result<Option<Link>, String>,
+    },
+    #[allow(dead_code)] // The read-along resolver will receive this.
+    FragmentPosition {
+        generation: u64,
+        id: u64,
+        position: Option<Position>,
     },
     Image {
         request: ImageRequest,
@@ -851,6 +866,14 @@ impl EngineLoop {
                         Book::Pdf(_) => Ok(None),
                     };
                     self.out.send(Reply::Link { request, result });
+                }
+            }
+            Command::FragmentPosition { generation, id, spine_index, fragment } => {
+                if generation == self.generation
+                    && let Some(Book::Cre(d)) = &self.doc
+                {
+                    let position = d.fragment_position(spine_index, &fragment);
+                    self.out.send(Reply::FragmentPosition { generation, id, position });
                 }
             }
             Command::Image(request) => {

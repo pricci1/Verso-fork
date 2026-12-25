@@ -3026,3 +3026,19 @@ library-updated = Library updated
 library-view-label = View
 library-view-list = List
 library-view-tiles = Tiles
+
+## Read along
+
+# An EPUB's embedded narration.
+readalong-unavailable = Read along is unavailable
+# Narration clips that were left out when the book opened.
+readalong-skipped =
+    { $count ->
+        [one] Read along · Skipped { $count } invalid clip
+       *[other] Read along · Skipped { $count } invalid clips
+    }
+readalong-unavailable-skipped =
+    { $count ->
+        [one] Read along is unavailable · Skipped { $count } invalid clip
+       *[other] Read along is unavailable · Skipped { $count } invalid clips
+    }

@@ -277,6 +277,9 @@ int verso_cre_get_prop(VersoCreDoc *doc, const char *key, char *buf, int buf_len
 
 /* Reader API. String getters return full UTF-8 byte length, excluding NUL. */
 int verso_cre_position(VersoCreDoc *doc, char *buf, int len);
+/* Looks up an EPUB fragment ID in a zero-based spine slot, without layout.
+ * Returns the full XPointer length, or -1 if the fragment doesn't resolve. */
+int verso_cre_fragment_position(VersoCreDoc *doc, unsigned spine_index, const char *fragment, char *buf, int len);
 /* Snapshot of the current page's metadata in a single getBookmark() + single
  * page-range scan: page number, position XPointer, progress, text offset,
  * image presence, internal link rectangles and image rectangles (cached for

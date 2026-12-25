@@ -20,6 +20,7 @@ mod marks;
 mod menu_sync;
 mod offer;
 mod paging;
+mod readalong;
 mod reading_mark;
 mod replies;
 mod screen;
@@ -162,6 +163,8 @@ pub struct Reader {
     book_path: Option<std::path::PathBuf>,
     /// The book as progress sync may name it to the server.
     sync_details: crate::sync::Details,
+    overlay_detection: Option<readalong::Detection>,
+    readalong: Option<crate::readalong::overlays::Overlays>,
     /// When to open the dictionaries' indexes in the background: a moment
     /// after the first page is on screen, once per open book.
     dictionary_prepare_at: Option<Instant>,
@@ -524,6 +527,8 @@ impl Reader {
             comic_progression: None,
             book_path: None,
             sync_details: crate::sync::Details::default(),
+            overlay_detection: None,
+            readalong: None,
             dictionary_prepare_at: None,
             search: Session::default(),
             search_bar: None,

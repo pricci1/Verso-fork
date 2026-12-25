@@ -6,6 +6,7 @@ use super::*;
 mod bookmark_checks;
 mod draw_checks;
 mod format_checks;
+mod fragment_checks;
 mod hidden_checks;
 mod huge_baseline;
 mod layout_checks;
@@ -493,6 +494,7 @@ fn opens_draws_and_relays_out_a_book() {
     rtl_checks(&engine, &layout, &cache_dir);
     position_checks(&engine, &layout, &book);
     page_map_checks(&engine, &layout, &book);
+    fragment_checks::fragment_checks(&engine, &layout);
     markdown_checks(&engine, &layout, &cache_dir).unwrap();
     fb2_txt_checks(&engine, &layout, &cache_dir).unwrap();
     toc_checks(&engine, &layout).unwrap();
@@ -646,7 +648,7 @@ fn write_sections_epub(path: &std::path::Path, sections: &[String]) {
 /// A chapter of `paragraphs` varied paragraphs.
 fn chapter(n: usize, paragraphs: usize) -> String {
     let words = ["river", "lantern", "harbour", "quietly", "morning", "stone", "letter", "window", "silver", "orchard"];
-    let mut html = format!("<h1>Chapter {n}</h1>");
+    let mut html = format!("<h1 id=\"heading\">Chapter {n}</h1>");
     for p in 0..paragraphs {
         html.push_str("<p>");
         for w in 0..30 + (p * 17 + n * 5) % 60 {

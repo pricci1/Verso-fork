@@ -2330,6 +2330,21 @@ int verso_cre_get_prop(VersoCreDoc *doc, const char *key, char *buf, int buf_len
 int verso_cre_position(VersoCreDoc *doc, char *buf, int len) {
     GUARD(-1, { return copy_utf8(doc->view->getBookmark().toString(), buf, len); })
 }
+int verso_cre_fragment_position(VersoCreDoc *doc, unsigned spine_index, const char *fragment, char *buf, int len) {
+    GUARD(-1, {
+        if (!doc || !fragment || !*fragment) return -1;
+        ldomDocument *dom = doc->view->getDocument();
+        if (!dom) return -1;
+        // Matches the EPUB loader and ldomDocumentFragmentWriter::convertId.
+        lString32 id = lString32(U"_doc_fragment_") + fmt::decimal(spine_index) + U"_ " + Utf8ToUnicode(fragment);
+        lUInt32 index = dom->findAttrValueIndex(id.c_str());
+        ldomNode *node = index == 0xffffffff ? NULL : dom->getNodeById(index);
+        if (!node) return -1;
+        lString32 path = ldomXPointer(node, 0).toString();
+        if (path.empty() || dom->createXPointer(path).getNode() != node) return -1;
+        return copy_utf8(path, buf, len);
+    })
+}
 int verso_cre_page_position(VersoCreDoc *doc, char *buf, int len) {
     GUARD(-1, { return copy_lstring8(doc->page_position, buf, len); })
 }

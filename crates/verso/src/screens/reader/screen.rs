@@ -454,6 +454,7 @@ impl Screen for Reader {
         if let Some(result) = self.annotations.koreader.take() {
             self.koreader_checked(result, cx);
         }
+        self.receive_overlays(cx);
         let before_rtl = self.is_rtl();
         self.receive_language();
         if self.is_rtl() != before_rtl {
@@ -514,6 +515,7 @@ impl Screen for Reader {
             if self.language.needs_detection() {
                 self.language.detect_at = Some(at);
             }
+            self.detect_overlays();
         }
         self.save();
         self.send_page_status();

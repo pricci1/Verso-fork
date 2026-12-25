@@ -164,9 +164,17 @@ pub(super) fn preview_protocol_checks(engine: CreEngine, paths: Paths, layout: &
     assert_eq!(final_page.generation, 4);
     assert!(final_page.pixels == preview.unwrap().pixels, "the last preview was the final page");
 
-    // A command for the previewed layout first gets the full layout.
+    // A DOM lookup needs no full layout, but a page request still does.
     relayout(5, &base, &anchor, true);
     until(&|r| matches!(r, Reply::Preview(_)));
+    worker.send(Command::FragmentPosition { generation: 4, id: 1, spine_index: 3, fragment: "heading".into() });
+    worker.send(Command::FragmentPosition { generation: 5, id: 2, spine_index: 3, fragment: "heading".into() });
+    let replies = until(&|r| matches!(r, Reply::FragmentPosition { id: 2, .. }));
+    assert!(
+        matches!(replies.as_slice(), [Reply::FragmentPosition { generation: 5, id: 2, position: Some(p) }]
+        if p.0.contains("/DocFragment[4]/")),
+        "lookup must not deliver a stale reply or end the preview"
+    );
     worker.send(Command::Page { generation: 5, number: 3, part: 0, dark: false, prefetch: false });
     let mut replies = until(&|r| matches!(r, Reply::Page(p) if p.number == 3));
     let turned = replies.pop();
