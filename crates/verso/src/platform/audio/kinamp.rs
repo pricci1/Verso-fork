@@ -289,7 +289,15 @@ impl Kinamp {
     /// False once the track has been let go.
     fn advance(&mut self, track: &mut Track) -> Result<bool, Fault> {
         match track.phase {
-            Phase::Releasing(before) => return Ok(!self.released(track, before)),
+            Phase::Releasing(before) => {
+                if self.released(track, before) {
+                    return Ok(false);
+                }
+                // What `stop` published may look like what was there
+                // (`port::Token`), so ask until something new shows.
+                let _ = self.port.send(&[Command::Status]);
+                return Ok(true);
+            }
             Phase::Ended => return Ok(true),
             Phase::Starting if self.port.running() => (track.phase, track.since) = (Phase::Claiming, Instant::now()),
             Phase::Starting if track.since.elapsed() > self.setup.timeouts.start => {

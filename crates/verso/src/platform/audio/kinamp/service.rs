@@ -216,7 +216,11 @@ pub fn quit_idle(runtime: &Path) {
                 }
                 return;
             }
-            _ => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                std::thread::sleep(Duration::from_millis(10));
+                // Its answer may look like what was there, so ask again.
+                let _ = port.send(&[Command::Status]);
+            }
         }
     }
 }

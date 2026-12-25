@@ -80,7 +80,9 @@ pub enum State {
     Stopped,
 }
 
-/// Which publication a status is: KinAMP renames a new file into place.
+/// Which publication a status is: KinAMP renames a new file into place. Two
+/// within a clock tick can look alike, as a freed inode may be used again (seen
+/// on ext4), so whoever waits for a new one asks again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Token(u64, i64, i64, u64);
 

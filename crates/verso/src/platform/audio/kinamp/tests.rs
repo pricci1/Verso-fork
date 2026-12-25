@@ -254,6 +254,9 @@ fn the_end_of_a_track_releases_it_for_the_next() {
     rig.fake.advance(3.0);
     // Stopped, at an old position: the end.
     rig.until("the end", |s| s.state == State::Ended);
+    // What `stop` and its `status` publish can look like what was there.
+    rig.settle();
+    rig.fake.drop_publications(2);
     rig.player.stop().unwrap();
     rig.until("release", |s| s.state == State::Idle);
     rig.expect(&["stop"]);
@@ -417,6 +420,8 @@ fn an_absent_daemon_is_started_recorded_and_quit_on_exit_only_when_idle() {
     assert_eq!(quits(), 0, "a playing daemon is left alone");
     assert!(player.close());
     assert!(record("verso-kinamp-owner").is_err(), "released");
+    std::thread::sleep(Duration::from_millis(50));
+    started.lock().unwrap()[0].1.drop_publications(1);
     quit_idle(root);
     let deadline = Instant::now() + Duration::from_secs(5);
     while root.join("kinamp_cmd").exists() {

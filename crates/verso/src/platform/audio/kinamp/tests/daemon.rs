@@ -8,7 +8,7 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -22,6 +22,9 @@ struct Shared {
     killed: AtomicBool,
     quit: AtomicBool,
     deaf: AtomicBool,
+    /// Publications to leave out: a new one can be told from the last only by
+    /// the status file's inode, time and size, which can all come round again.
+    unseen: AtomicU8,
 }
 
 pub struct Daemon {
@@ -82,6 +85,11 @@ impl Player {
     }
 
     fn publish(&self) {
+        let unseen = self.shared.unseen.load(Ordering::SeqCst);
+        if unseen > 0 {
+            self.shared.unseen.store(unseen - 1, Ordering::SeqCst);
+            return;
+        }
         let state = match (self.playing, self.paused) {
             (false, _) => "stopped",
             (true, false) => "playing",
@@ -269,6 +277,10 @@ impl Daemon {
 
     pub fn advance(&self, seconds: f64) {
         self.shared.clock.fetch_add((seconds * 1e6).round() as u64, Ordering::SeqCst);
+    }
+
+    pub fn drop_publications(&self, count: u8) {
+        self.shared.unseen.store(count, Ordering::SeqCst);
     }
 
     /// Another client's commands.
