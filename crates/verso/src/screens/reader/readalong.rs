@@ -116,8 +116,12 @@ pub(super) struct ReadAlong {
     marks: Vec<Rect>,
     /// The generation and page the marks belong to.
     marked: Option<(u64, usize)>,
-    /// The page a Follow turn is going to: any other turn is the reader's.
-    follow_to: Option<usize>,
+    /// The page a Follow turn is going to, and whether playback carried it
+    /// forward there; any other turn is the reader's.
+    follow_to: Option<(usize, bool)>,
+    /// The (generation, page) that showed the narration at the last look, so
+    /// a turn forward from it is playback's and no jump.
+    in_step: Option<(u64, usize)>,
     /// Return to narration was chosen and its turn hasn't been made.
     returning: bool,
     /// The Start here, Read from here or Start over lookup under way: its ID,
@@ -187,6 +191,7 @@ impl Reader {
             self.narration.book.browsing = false;
             self.narration.returning = false;
             self.narration.follow_to = None;
+            self.narration.in_step = None;
         }
         match status.state {
             State::Ended if self.narration.update.done >= self.narration.floor => self.clear_place(),
@@ -241,13 +246,15 @@ impl Reader {
                 self.ask_rects((passage, generation, goal), range);
                 return;
             }
+            let carried = !self.narration.returning
+                && self.settled_page().is_some_and(|at| self.narration.in_step == Some(at) && goal > at.1);
             self.narration.returning = false;
-            self.narration.follow_to = Some(goal);
+            self.narration.follow_to = Some((goal, carried));
             self.go_to_part(goal, 0, false, true, cx);
         }
         // A cached page is already shown.
         let Some((generation, shown)) = self.settled_page() else { return };
-        if self.narration.follow_to.is_some_and(|goal| goal != shown) {
+        if self.narration.follow_to.is_some_and(|(goal, _)| goal != shown) {
             return;
         }
         let key = (passage, generation, shown);
@@ -277,11 +284,14 @@ impl Reader {
         if !settled {
             return None;
         }
-        let current = self.shown.as_ref()?.number;
+        let (generation, current) = self.shown.as_ref().map(|p| (p.generation, p.number))?;
         let pages = narration.located.as_ref()?.data.as_ref()?.pages.as_ref()?;
         let target = pages.target(narration.update.crossed);
         if target == current {
             self.narration.returning = false;
+            if self.narration.update.done >= self.narration.floor {
+                self.narration.in_step = Some((generation, current));
+            }
             return None;
         }
         // A reader who turned ahead within the passage isn't pulled back.
@@ -401,16 +411,23 @@ impl Reader {
     }
 
     /// Called before a different page is shown: a turn or jump that Follow
-    /// didn't ask for suspends it.
-    pub(super) fn narration_turns_to(&mut self, generation: u64, number: usize) {
+    /// didn't ask for suspends it. True when playback carried the reading
+    /// forward to this page, which counts as the reader's own turn does.
+    pub(super) fn narration_turns_to(&mut self, generation: u64, number: usize) -> bool {
         let asked = self.narration.follow_to.take();
-        let Some(previous) = self.shown.as_ref() else { return };
+        let Some(previous) = self.shown.as_ref() else { return false };
         // A relayout renumbers pages; that isn't a turn.
-        if previous.generation != generation || previous.number == number || asked == Some(number) {
-            return;
+        if previous.generation != generation || previous.number == number {
+            return false;
         }
+        if let Some((goal, carried)) = asked
+            && goal == number
+        {
+            return carried;
+        }
+        self.narration.in_step = None;
         if !engaged(self.narration.update.status.state) {
-            return;
+            return false;
         }
         // Reading ahead within the passage being narrated keeps following.
         let ahead = self
@@ -424,6 +441,7 @@ impl Reader {
             self.narration.book.browsing = true;
             self.narration.returning = false;
         }
+        false
     }
 
     pub(super) fn narration_busy(&self) -> bool {
@@ -471,8 +489,10 @@ impl Reader {
         }
     }
 
-    /// Playback was sent somewhere else: what it reported before is behind.
+    /// Playback was sent somewhere else: what it reported before is behind,
+    /// and the turn that follows is a jump.
     fn narration_moved(&mut self) {
+        self.narration.in_step = None;
         if let Some(session) = &self.narration.book.session {
             self.narration.floor = session.sent();
         }
@@ -636,6 +656,7 @@ impl Reader {
     pub(super) fn return_to_narration(&mut self) {
         self.narration.book.browsing = false;
         self.narration.returning = true;
+        self.narration.in_step = None;
     }
 
     /// Sleep ends narration and removes the extracted audio.

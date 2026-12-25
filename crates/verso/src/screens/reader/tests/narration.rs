@@ -119,6 +119,25 @@ impl Book {
         self.record()?.place.map(|p| (p.clip, p.audio_time))
     }
 
+    /// Shows `page` of the book.
+    fn on_page(mut self, page: usize) -> Self {
+        self.r.target = page;
+        self.r.shown = Some(test_page(1, page));
+        self
+    }
+
+    /// Follows the narration to clip `clip`, whose passage is on `page`.
+    fn follow(&mut self, clip: usize, page: usize) {
+        self.play(State::Playing, Some(clip), 0);
+        assert_eq!(self.asked(), [Asked::Passage(clip)]);
+        self.passage(page, &[]);
+        self.report();
+        assert_eq!(self.asked(), [Asked::Rects(page)]);
+        self.rects(100);
+        assert_eq!(self.asked(), [Asked::Page(page)]);
+        self.arrive(page);
+    }
+
     fn play(&mut self, state: State, clip: Option<usize>, crossed: usize) {
         (self.status.state, self.status.clip, self.crossed) = (state, clip, crossed);
         self.report();
@@ -550,4 +569,44 @@ fn resume_checks_the_saved_text_and_falls_back_to_start_here() {
     assert!(book.r.narration.book.saved.is_none());
     assert_eq!(book.asked(), [Asked::FindOnPage(0)]);
     remove_store("narration-resume");
+}
+
+#[test]
+fn only_a_turn_playback_carries_onto_the_last_page_finishes_the_book() {
+    let status = |book: &mut Book| {
+        book.r.persistence.flush().unwrap();
+        let state = book.r.store.book(&book.r.id);
+        (state.finished, state.rereading)
+    };
+    // Starting elsewhere and Return to narration are jumps.
+    remove_store("narration-jumps");
+    let mut book = Book::new("narration-jumps");
+    book.follow(0, 9);
+    assert_eq!(status(&mut book), (false, false));
+    book.event(|r, cx| r.step(-1, cx));
+    book.arrive(8);
+    assert!(book.browsing());
+    book.report();
+    book.asked();
+    book.r.return_to_narration();
+    book.report();
+    book.rects(100);
+    book.report();
+    assert_eq!(book.r.shown.as_ref().unwrap().number, 9);
+    assert_eq!(status(&mut book), (false, false));
+    remove_store("narration-jumps");
+
+    remove_store("narration-reread");
+    let mut book = Book::new("narration-reread").on_page(4);
+    book.r.finished = true;
+    book.narrate(0, 100);
+    book.follow(1, 5);
+    assert_eq!((book.r.finished, book.r.rereading), (true, true), "a re-read, as with the reader's own turn");
+    remove_store("narration-reread");
+    remove_store("narration-finished");
+    let mut book = Book::new("narration-finished").on_page(8);
+    book.narrate(0, 100);
+    book.follow(1, 9);
+    assert_eq!(status(&mut book), (true, false));
+    remove_store("narration-finished");
 }

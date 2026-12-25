@@ -35,7 +35,8 @@ impl Reader {
                 .as_ref()
                 .is_some_and(|p| p.generation == self.cache.generation && self.is_target(p) && p.part + 1 >= p.parts)
     }
-    /// A forward page turn showed `page`. Onto the last part of the last
+    /// A forward page turn showed `page`, the reader's own or one playback
+    /// carried. Onto the last part of the last
     /// page it marks the book finished (like `at_end`); the session's first
     /// one elsewhere in a finished book starts a re-read, and in a did-not-finish
     /// book resumes it. Jumps never come here.

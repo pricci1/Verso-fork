@@ -341,8 +341,8 @@ impl Reader {
             _ => Turn::Jump,
         };
         self.stats_turn = turn;
-        self.narration_turns_to(page.generation, page.number);
-        if turn == Turn::Forward {
+        let carried = self.narration_turns_to(page.generation, page.number);
+        if turn == Turn::Forward || carried {
             self.turned_forward_onto(&page);
         }
         if let Some(sample) = self.bars.sampler.shown(cx.now, page.offset, turn) {
