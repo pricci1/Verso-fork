@@ -178,10 +178,16 @@ fn stock_kinamp_loads_pauses_seeks_and_lets_go() {
     assert_eq!(rig.settle().position, Some(10.2));
     rig.expect(&["seek 10"]);
 
-    // Past the end it would play from the start.
+    // Past the end it would play from the start, also with the resume.
     rig.player.seek(100.0).unwrap();
     rig.settle();
     rig.expect(&["seek 99"]);
+    rig.player.set_paused(true).unwrap();
+    rig.until("a pause", |s| s.state == State::Paused);
+    rig.player.seek(100.0).unwrap();
+    rig.player.set_paused(false).unwrap();
+    rig.until("a resume", |s| s.state == State::Playing);
+    rig.expect(&["pause", "seek 99"]);
 
     rig.player.stop().unwrap();
     rig.until("release", |s| s.state == State::Idle);
@@ -371,7 +377,10 @@ fn an_absent_daemon_is_started_recorded_and_quit_on_exit_only_when_idle() {
     let root = dir.path();
     let started = Arc::new(std::sync::Mutex::new(Vec::new()));
     let daemons = started.clone();
+    let proc = root.join(format!("proc/{}/comm", std::process::id()));
     let launch = move |install: &Install, runtime: &Path| {
+        // Listed as running once launched; the stand-in is this process.
+        write(&proc, "KinAMP-minimal\n");
         daemons.lock().unwrap().push((install.binary.clone(), Fake::start(runtime, false)));
         Ok(())
     };
@@ -390,6 +399,7 @@ fn an_absent_daemon_is_started_recorded_and_quit_on_exit_only_when_idle() {
     assert!(Kinamp::new(setup(root, timeouts())).supports_speed(), "the binary says so");
     player.stop().unwrap();
     player.open(&track, 0.0, false, 1.0).unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("verso-kinamp-started")).unwrap(), format!("{}\n", this_process()));
     let deadline = Instant::now() + Duration::from_secs(5);
     while player.status().state != State::Playing {
         assert!(Instant::now() < deadline, "{:?}", player.status());
@@ -398,7 +408,6 @@ fn an_absent_daemon_is_started_recorded_and_quit_on_exit_only_when_idle() {
     let binary = started.lock().unwrap()[0].0.clone();
     assert_eq!(binary, root.join("kinamp/KinAMP-minimal-pw2"));
     let record = |name: &str| std::fs::read_to_string(root.join(name));
-    assert_eq!(record("verso-kinamp-started").unwrap(), format!("{}\n", this_process()));
     let owner = record("verso-kinamp-owner").unwrap();
     let owner: Vec<&str> = owner.lines().collect();
     assert_eq!(owner[..3], [this_process(), this_process(), track.display().to_string()]);
@@ -534,6 +543,7 @@ fn real_kinamp() {
     let mut player = Kinamp::new(Setup {
         audio_pipe: PathBuf::from("/tmp/kinamp_audio_pipe"),
         launch: Box::new(Install::launch),
+        proc: PathBuf::from("/proc"),
         ..setup(dir.path(), Setup::device().timeouts)
     });
     let started = Instant::now();

@@ -141,8 +141,6 @@ struct Track {
     since: Instant,
     /// The publication last acted on.
     seen: Option<port::Token>,
-    /// Verso started the daemon for this track, and hasn't recorded it yet.
-    launched: bool,
     /// An orphaned track has been told to stop.
     stopped_orphan: bool,
     /// `load` has been sent, so only a seen `stop` frees the file.
@@ -165,6 +163,11 @@ struct Track {
     checked_output: Instant,
     /// Bluetooth went off: held paused until resumed.
     interrupted: bool,
+}
+
+/// The latest second to seek to: past the end KinAMP plays from the start.
+fn last_second(duration: Option<f64>) -> f64 {
+    duration.map_or(f64::MAX, |d| (d - 1.0).max(0.0))
 }
 
 /// Why a track failed.
@@ -217,11 +220,22 @@ impl Kinamp {
             ensure!(status.state == Daemon::Stopped || service::orphan(runtime, status), BUSY);
         }
         ensure!(!self.bluetooth_off(), NO_BLUETOOTH);
-        let mut launched = false;
-        if !running && !service::any_process(&self.setup.proc) {
+        if !running && service::process_id(&self.setup.proc).is_none() {
             let install = Install::find(&self.setup.dirs, &self.setup.root).context(NOT_INSTALLED)?;
             (self.setup.launch)(&install, runtime).context("Couldn't start KinAMP.")?;
-            launched = true;
+            // There was none before, so this is the one just started. Its name
+            // can lag its launch by a moment.
+            let found = (0..20).find_map(|_| {
+                let pid = service::process_id(&self.setup.proc);
+                if pid.is_none() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                pid
+            });
+            match found {
+                Some(pid) => service::started(runtime, pid),
+                None => log::warn!("read-along: KinAMP didn't stay up"),
+            }
         }
         let now = Instant::now();
         self.track = Some(Track {
@@ -229,7 +243,6 @@ impl Kinamp {
             phase: if running { Phase::Claiming } else { Phase::Starting },
             since: now,
             seen: current.map(|s| s.token),
-            launched,
             stopped_orphan: false,
             claimed: false,
             playlist: None,
@@ -321,9 +334,6 @@ impl Kinamp {
     /// in one write.
     fn claim(&mut self, track: &mut Track, status: &port::Status) -> Result<(), Fault> {
         let runtime = &self.setup.runtime;
-        if std::mem::take(&mut track.launched) {
-            service::started(runtime, status.pid);
-        }
         let orphan = service::orphan(runtime, status);
         if status.state != Daemon::Stopped {
             if !orphan {
@@ -434,7 +444,7 @@ impl Kinamp {
         if paused && track.supported == Some(true) && !unsent {
             self.port.send(&[Command::Play])?;
         } else {
-            let at = track.position.floor();
+            let at = track.position.floor().min(last_second(track.duration));
             track.target = track.position;
             let seek = Command::Seek(at as u64);
             // The speed fork stays paused through a seek.
@@ -592,9 +602,7 @@ impl Adapter for Kinamp {
         if !track.claimed || matches!(track.phase, Phase::Ended | Phase::Releasing(_)) {
             return Ok(());
         }
-        // Past the end KinAMP plays from the start instead.
-        let last = track.duration.map_or(f64::MAX, |d| (d - 1.0).max(0.0));
-        let to = position.floor().min(last);
+        let to = position.floor().min(last_second(track.duration));
         let held = track.interrupted
             || track.daemon == Some(Daemon::Stopped)
             || track.daemon == Some(Daemon::Paused) && !track.capable;

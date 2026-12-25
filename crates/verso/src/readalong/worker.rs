@@ -216,7 +216,7 @@ fn run(
     let mut failed: Option<Status> = None;
     let mut crossings: (usize, Vec<f64>) = (usize::MAX, Vec::new());
     let mut watch = false;
-    let supports_speed = player().supports_speed();
+    let mut supports_speed = player().supports_speed();
     let mut sent = Update { done: 1, ..idle(&overlays, supports_speed.then_some(speed)) };
     current.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&sent);
     if updates.send(sent.clone()).is_err() {
@@ -274,6 +274,8 @@ fn run(
                 Request::Stop => coordinator.iter_mut().for_each(Coordinator::stop),
                 Request::Release => {
                     if let Some(c) = coordinator.take() {
+                        // What the last track showed stands until the next.
+                        supports_speed = c.status().speed.is_some();
                         failed = Some(c.status()).filter(|s| s.state == State::Error);
                         files = Some(c.close());
                     }

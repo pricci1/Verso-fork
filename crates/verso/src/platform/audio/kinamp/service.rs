@@ -69,13 +69,13 @@ impl Install {
     }
 }
 
-/// Whether any KinAMP process exists, its window included. One that doesn't
-/// answer yet, or has a broken FIFO, is waited for and never replaced.
-pub fn any_process(proc: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(proc) else { return false };
-    entries.flatten().any(|entry| {
-        entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit())
-            && std::fs::read_to_string(entry.path().join("comm")).is_ok_and(|name| name.starts_with("KinAMP"))
+/// A KinAMP process, its window included. One that doesn't answer yet, or has
+/// a broken FIFO, is waited for and never replaced.
+pub fn process_id(proc: &Path) -> Option<u32> {
+    std::fs::read_dir(proc).ok()?.flatten().find_map(|entry| {
+        let pid = entry.file_name().to_str()?.parse().ok()?;
+        let name = std::fs::read_to_string(entry.path().join("comm")).ok()?;
+        name.starts_with("KinAMP").then_some(pid)
     })
 }
 
