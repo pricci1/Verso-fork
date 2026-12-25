@@ -731,7 +731,18 @@ impl Worker {
                             }
                             Command::ReadAlong { generation: g, id, query } => {
                                 if g == generation && let Some(Book::Cre(d)) = &doc {
+                                    // The lookups that grow with the chapter.
+                                    let timed = match query {
+                                        ReadAlongQuery::Passage { .. } => Some("passage"),
+                                        ReadAlongQuery::FindOnPage { .. } => Some("Start here"),
+                                        ReadAlongQuery::FindSelected { .. } => Some("Read from here"),
+                                        _ => None,
+                                    };
+                                    let started = Instant::now();
                                     let result = query.run(d);
+                                    if let Some(what) = timed {
+                                        log::debug!("read-along: {what} lookup in {:?}", started.elapsed());
+                                    }
                                     send(Reply::ReadAlong { generation, id, result });
                                 }
                                 return Ok(());
