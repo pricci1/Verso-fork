@@ -3,9 +3,28 @@
 
 use super::*;
 use crate::platform::audio::scripted::{self, Scripted};
+use crate::platform::wifi::{Link, Radio};
 use crate::readalong::overlays;
 use std::path::Path;
 use std::time::Instant;
+
+/// A keeper over a radio that is off and stays so.
+fn keeper() -> Arc<Keeper> {
+    struct Off;
+    impl Radio for Off {
+        fn link(&self) -> anyhow::Result<Link> {
+            Ok(Link::Off)
+        }
+        fn bluetooth_staying_on(&self) -> bool {
+            false
+        }
+        fn set_wifi(&self, _: bool) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn restore_bluetooth(&self, _: &dyn Fn()) {}
+    }
+    Arc::new(Keeper::new(Arc::new(Off), true))
+}
 
 fn wait(session: &Session, what: &str, done: impl Fn(&Update) -> bool) -> Update {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -27,10 +46,12 @@ fn plays_the_fixture_across_its_two_files_and_leaves_none_behind() {
     let cache = dir.path().join("readalong");
     let clock = scripted::Clock::default();
     let (player_clock, files_cache) = (clock.clone(), cache.clone());
+    let wifi = keeper();
     let session = Session::with(
         overlays,
         1.0,
         Waker::new(|| {}),
+        wifi.clone(),
         move || Box::new(Scripted::new(player_clock.clone())),
         move || Box::new(Extractor::new(book, files_cache)),
     )
@@ -49,6 +70,14 @@ fn plays_the_fixture_across_its_two_files_and_leaves_none_behind() {
     session.send(Request::Crossings { passage: 1, times: vec![0.9] });
     let update = wait(&session, "the first clip", |u| u.status.state == State::Playing);
     assert_eq!((update.status.clip, files()), (Some(0), 1));
+    // Wi-Fi isn't turned off under playback, and may be while paused.
+    assert!(wifi.blocked());
+    session.send(Request::Pause);
+    wait(&session, "a pause", |u| u.status.state == State::Paused);
+    assert!(!wifi.blocked());
+    session.send(Request::Resume);
+    wait(&session, "a resume", |u| u.status.state == State::Playing);
+    assert!(wifi.blocked());
     // With nothing watching the time, movement isn't sent but can be read.
     scripted::advance(&clock, 0.25);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -71,9 +100,11 @@ fn plays_the_fixture_across_its_two_files_and_leaves_none_behind() {
 
     session.send(Request::Start(0));
     wait(&session, "a second start", |u| u.status.state == State::Playing);
+    // Sleep waits here for the player to have been stopped.
     session.send(Request::Release);
-    wait(&session, "release", |u| u.status.state == State::Idle);
-    assert_eq!(files(), 0);
+    assert!(session.settle());
+    assert_eq!((session.update().status.state, files()), (State::Idle, 0));
+    assert!(!wifi.blocked());
     session.send(Request::Start(0));
     wait(&session, "a start after release", |u| u.status.state == State::Playing);
     assert_eq!(files(), 1);
@@ -94,6 +125,7 @@ fn sleep_does_not_revive_narration_that_an_error_ended() {
         overlays,
         1.0,
         Waker::new(|| {}),
+        keeper(),
         || Box::new(Scripted::new(Default::default())),
         move || Box::new(Extractor::new(files, cache)),
     )

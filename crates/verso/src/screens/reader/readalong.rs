@@ -462,7 +462,7 @@ impl Reader {
         if self.narration.book.session.is_none() {
             let (path, overlays) = self.book_path.clone().zip(self.narration.book.overlays.clone())?;
             let (cache, speed) = (self.store.readalong_cache(), self.speed());
-            match Session::new(path, cache, overlays, speed, self.worker.waker()) {
+            match Session::new(path, cache, overlays, speed, self.worker.waker(), self.store.wifi()) {
                 Ok(session) => {
                     self.narration.watching = false;
                     self.narration.book.session = Some(Rc::new(session));
@@ -659,9 +659,13 @@ impl Reader {
         self.narration.in_step = None;
     }
 
-    /// Sleep ends narration and removes the extracted audio.
+    /// Sleep ends narration and removes the extracted audio. It waits, briefly,
+    /// for the player to have been stopped.
     pub(super) fn sleep_narration(&mut self) {
         self.narration_request(Request::Release);
+        if self.narration.book.session.as_ref().is_some_and(|s| !s.settle()) {
+            log::warn!("read-along: sleeping before the player let go");
+        }
         // The place is queued already; what was reported before mustn't
         // replace it.
         self.narration_moved();
