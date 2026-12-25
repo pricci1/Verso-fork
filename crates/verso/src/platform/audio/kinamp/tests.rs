@@ -1,0 +1,413 @@
+//! The adapter against a stand-in daemon over a real FIFO and status file,
+//! ported from KOReadalong's `kinamp_integration_spec.lua` and
+//! `kindleaudio_spec.lua`. The stand-in follows `cli_player.cpp`: what it does
+//! with a command, what it publishes and when it goes deaf are KinAMP's, not
+//! what the adapter hopes for. `real_kinamp` runs a host build of the daemon.
+
+mod daemon;
+
+use super::*;
+use daemon::Daemon as Fake;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+struct Rig {
+    fake: Fake,
+    bluetooth: Arc<AtomicBool>,
+    player: Kinamp,
+    dir: tempfile::TempDir,
+}
+
+fn timeouts() -> Timeouts {
+    Timeouts {
+        claim: Duration::from_secs(2),
+        load: Duration::from_secs(1),
+        release: Duration::from_secs(1),
+        output_check: Duration::ZERO,
+    }
+}
+
+impl Rig {
+    fn new(speed: bool) -> Self {
+        Self::with(speed, timeouts())
+    }
+
+    fn with(speed: bool, timeouts: Timeouts) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::start(dir.path(), speed);
+        let bluetooth = Arc::new(AtomicBool::new(true));
+        let on = bluetooth.clone();
+        let player = Kinamp::new(Setup {
+            runtime: dir.path().into(),
+            audio_pipe: dir.path().join("audio_pipe"),
+            bluetooth: Box::new(move || Some(on.load(Ordering::SeqCst))),
+            timeouts,
+        });
+        Self { fake, bluetooth, player, dir }
+    }
+
+    /// A track of `seconds`, which the stand-in reads from the file.
+    fn track(&self, name: &str, seconds: f64) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, seconds.to_string()).unwrap();
+        path
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&Status) -> bool) -> Status {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let status = self.player.status();
+            if done(&status) {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "no {what}: {status:?}, sent {:?}", self.fake.log());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn at(&mut self, state: State, position: f64) -> Status {
+        self.until(&format!("{state:?} at {position}"), |s| s.state == state && s.position == Some(position))
+    }
+
+    /// Long enough for anything sent to have been answered.
+    fn settle(&mut self) -> Status {
+        for _ in 0..40 {
+            self.player.status();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.player.status()
+    }
+
+    /// The commands since the last call, without `status` and the playlist's
+    /// name.
+    fn sent(&self) -> Vec<String> {
+        self.fake.take_log().into_iter().map(|c| c.split_once(".m3u").map_or(c.clone(), |_| "load".into())).collect()
+    }
+
+    /// Waits for the daemon to get exactly these, and for what follows them.
+    fn expect(&mut self, commands: &[&str]) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while self.fake.log().len() < commands.len() && Instant::now() < deadline {
+            self.player.status();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.settle();
+        assert_eq!(self.sent(), commands);
+    }
+
+    /// Waits for another client's command to have taken.
+    fn published(&self, state: Daemon) {
+        let port = Port::new(self.dir.path());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while port.status().unwrap().unwrap().state != state {
+            assert!(Instant::now() < deadline, "never {state:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn playlists(&self) -> usize {
+        let names = std::fs::read_dir(self.dir.path()).unwrap().flatten().map(|e| e.file_name());
+        names.filter(|n| n.to_string_lossy().ends_with(".m3u")).count()
+    }
+}
+
+#[test]
+fn stock_kinamp_loads_pauses_seeks_and_lets_go() {
+    let mut rig = Rig::new(false);
+    let track = rig.track("a.mp3", 100.0);
+    rig.player.open(&track, 12.6, false, 1.5).unwrap();
+    // Whole seconds, held at the target: never the clip before it.
+    let status = rig.at(State::Playing, 12.6);
+    assert_eq!(status.duration, Some(100.0));
+    assert!(!rig.player.supports_speed());
+    rig.expect(&["load", "index 0", "seek 12"]);
+    assert_eq!(rig.playlists(), 1);
+    rig.fake.advance(3.4);
+    rig.at(State::Playing, 15.0);
+
+    rig.player.set_paused(true).unwrap();
+    rig.at(State::Paused, 15.0);
+    rig.fake.advance(60.0);
+    rig.player.set_paused(false).unwrap();
+    rig.at(State::Playing, 15.0);
+    rig.settle();
+    // Not `play`, which would set the clock back by the pause.
+    rig.expect(&["pause", "seek 15"]);
+
+    rig.player.seek(40.5).unwrap();
+    rig.at(State::Playing, 40.5);
+    rig.expect(&["seek 40"]);
+    rig.fake.advance(2.0);
+    rig.at(State::Playing, 42.0);
+    rig.player.seek(30.0).unwrap();
+    rig.at(State::Playing, 30.0);
+    rig.expect(&["seek 30"]);
+
+    // A seek would start a paused stock player: it waits for the resume.
+    rig.player.set_paused(true).unwrap();
+    rig.at(State::Paused, 30.0);
+    rig.player.seek(10.2).unwrap();
+    assert_eq!(rig.settle().position, Some(10.2));
+    rig.expect(&["pause"]);
+    rig.player.set_paused(false).unwrap();
+    rig.at(State::Playing, 10.2);
+    assert_eq!(rig.settle().position, Some(10.2));
+    rig.expect(&["seek 10"]);
+
+    // Past the end it would play from the start.
+    rig.player.seek(100.0).unwrap();
+    rig.settle();
+    rig.expect(&["seek 99"]);
+
+    rig.player.stop().unwrap();
+    rig.until("release", |s| s.state == State::Idle);
+    rig.expect(&["stop"]);
+    assert_eq!(rig.playlists(), 0);
+}
+
+#[test]
+fn the_speed_fork_resumes_with_play_only_where_it_changes_speed() {
+    let mut rig = Rig::new(true);
+    let track = rig.track("a.m4a", 100.0);
+    rig.player.open(&track, 0.0, false, 1.5).unwrap();
+    rig.at(State::Playing, 0.0);
+    assert!(rig.player.supports_speed());
+    rig.expect(&["load", "speed 1.5", "index 0"]);
+    rig.fake.advance(2.0);
+    rig.at(State::Playing, 3.0);
+    rig.player.set_paused(true).unwrap();
+    rig.at(State::Paused, 3.0);
+    rig.fake.advance(30.0);
+    rig.player.set_paused(false).unwrap();
+    rig.at(State::Playing, 3.0);
+    rig.player.set_speed(2.0).unwrap();
+    rig.settle();
+    rig.expect(&["pause", "play", "speed 2"]);
+
+    // It stays paused through a seek.
+    rig.player.set_paused(true).unwrap();
+    rig.at(State::Paused, 3.0);
+    rig.player.seek(20.2).unwrap();
+    assert_eq!(rig.settle().state, State::Paused);
+    rig.player.set_paused(false).unwrap();
+    rig.at(State::Playing, 20.2);
+    rig.expect(&["pause", "seek 20", "play"]);
+    rig.player.stop().unwrap();
+    rig.until("release", |s| s.state == State::Idle);
+    rig.expect(&["stop"]);
+
+    // An MP3 can't change speed, and `play` alone would set its clock back.
+    let other = rig.track("b.mp3", 100.0);
+    rig.player.open(&other, 0.0, false, 1.0).unwrap();
+    rig.at(State::Playing, 0.0);
+    assert!(!rig.player.supports_speed());
+    rig.fake.advance(5.0);
+    rig.at(State::Playing, 5.0);
+    rig.player.set_paused(true).unwrap();
+    rig.at(State::Paused, 5.0);
+    rig.fake.advance(30.0);
+    rig.expect(&["load", "speed 1", "index 0", "pause"]);
+    rig.player.set_paused(false).unwrap();
+    rig.at(State::Playing, 5.0);
+    rig.fake.advance(1.0);
+    rig.at(State::Playing, 6.0);
+    rig.expect(&["play", "seek 5"]);
+}
+
+#[test]
+fn the_end_of_a_track_releases_it_for_the_next() {
+    let mut rig = Rig::new(false);
+    let (first, second) = (rig.track("a.mp3", 8.0), rig.track("b.mp3", 8.0));
+    rig.player.open(&first, 6.0, false, 1.0).unwrap();
+    rig.at(State::Playing, 6.0);
+    rig.fake.advance(3.0);
+    // Stopped, at an old position: the end.
+    rig.until("the end", |s| s.state == State::Ended);
+    rig.expect(&["load", "index 0", "seek 6"]);
+    rig.player.stop().unwrap();
+    rig.until("release", |s| s.state == State::Idle);
+    rig.expect(&["stop"]);
+    assert_eq!(rig.playlists(), 0);
+    rig.player.open(&second, 0.0, false, 1.0).unwrap();
+    rig.at(State::Playing, 0.0);
+    rig.expect(&["load", "index 0"]);
+    assert!(rig.player.close(), "a playing track is let go");
+    rig.expect(&["stop"]);
+    assert_eq!(rig.playlists(), 0);
+}
+
+#[test]
+fn lost_bluetooth_pauses_and_start_carries_on() {
+    let mut rig = Rig::new(false);
+    let track = rig.track("a.mp3", 100.0);
+    rig.player.open(&track, 20.0, false, 1.0).unwrap();
+    rig.at(State::Playing, 20.0);
+    rig.expect(&["load", "index 0", "seek 20"]);
+    rig.bluetooth.store(false, Ordering::SeqCst);
+    let status = rig.until("an interruption", |s| s.state == State::Paused);
+    assert!(status.interrupted);
+    rig.expect(&["pause"]);
+    rig.player.set_paused(false).unwrap();
+    let status = rig.settle();
+    assert!(status.interrupted && status.state == State::Paused);
+    rig.expect(&[]);
+    rig.bluetooth.store(true, Ordering::SeqCst);
+    rig.player.set_paused(false).unwrap();
+    let status = rig.at(State::Playing, 20.0);
+    assert!(!status.interrupted);
+
+    // KinAMP may stop by itself first: that isn't the end.
+    let mut rig = Rig::with(false, Timeouts { output_check: Duration::from_secs(60), ..timeouts() });
+    let track = rig.track("a.mp3", 100.0);
+    rig.player.open(&track, 20.0, false, 1.0).unwrap();
+    rig.at(State::Playing, 20.0);
+    rig.expect(&["load", "index 0", "seek 20"]);
+    rig.bluetooth.store(false, Ordering::SeqCst);
+    rig.fake.client("stop");
+    let status = rig.until("an interruption", |s| s.state == State::Paused);
+    assert!(status.interrupted);
+    rig.expect(&["stop"]);
+    rig.bluetooth.store(true, Ordering::SeqCst);
+    rig.player.set_paused(false).unwrap();
+    let status = rig.at(State::Playing, 20.0);
+    assert!(!status.interrupted);
+    rig.expect(&["seek 20"]);
+}
+
+#[test]
+fn other_audio_or_no_bluetooth_is_refused_before_anything_is_sent() {
+    let mut rig = Rig::new(false);
+    let theirs = rig.track("theirs.mp3", 100.0);
+    let playlist = rig.dir.path().join("theirs.m3u");
+    std::fs::write(&playlist, format!("{}\n", theirs.display())).unwrap();
+    rig.fake.client(&format!("load {}\nindex 0", playlist.display()));
+    rig.published(Daemon::Playing);
+    rig.sent();
+
+    let track = rig.track("a.mp3", 100.0);
+    assert!(rig.player.open(&track, 0.0, false, 1.0).unwrap_err().to_string().contains("other audio"));
+    let status = rig.player.status();
+    assert_eq!((status.state, status.recoverable), (State::Error, true));
+    rig.player.stop().unwrap();
+    assert_eq!(rig.settle().state, State::Idle);
+    // It is left playing.
+    rig.expect(&[]);
+
+    rig.fake.client("stop");
+    rig.published(Daemon::Stopped);
+    rig.sent();
+    rig.bluetooth.store(false, Ordering::SeqCst);
+    assert!(rig.player.open(&track, 0.0, false, 1.0).unwrap_err().to_string().contains("Bluetooth"));
+    assert!(rig.player.status().recoverable);
+    rig.expect(&[]);
+    assert_eq!(rig.playlists(), 1, "only theirs");
+    rig.bluetooth.store(true, Ordering::SeqCst);
+    rig.player.open(&track, 0.0, false, 1.0).unwrap();
+    rig.at(State::Playing, 0.0);
+}
+
+#[test]
+fn a_daemon_stuck_on_a_track_it_cant_decode_is_freed_and_releases_it() {
+    let mut rig = Rig::new(false);
+    let track = rig.track("opus.mp4", 8.0);
+    rig.player.open(&track, 0.0, false, 1.0).unwrap();
+    let status = rig.until("the timeout", |s| s.state == State::Error);
+    assert!(!status.recoverable);
+    assert_eq!(status.error.as_deref(), Some(NO_AUDIO));
+    assert!(rig.player.close(), "the stop got through");
+    assert_eq!(rig.playlists(), 0);
+    rig.expect(&["load", "index 0", "stop"]);
+}
+
+#[test]
+fn a_daemon_that_goes_ends_narration_and_one_that_wont_answer_keeps_the_file() {
+    let mut rig = Rig::new(false);
+    let track = rig.track("a.mp3", 100.0);
+    rig.player.open(&track, 0.0, false, 1.0).unwrap();
+    rig.at(State::Playing, 0.0);
+    rig.fake.kill();
+    let status = rig.until("the daemon's end", |s| s.state == State::Error);
+    assert_eq!((status.error.as_deref(), status.recoverable), (Some(GONE), false));
+    assert!(rig.player.close());
+
+    let mut rig = Rig::new(false);
+    let track = rig.track("a.mp3", 100.0);
+    rig.player.open(&track, 0.0, false, 1.0).unwrap();
+    rig.at(State::Playing, 0.0);
+    rig.fake.ignore_commands();
+    let started = Instant::now();
+    assert!(!rig.player.close());
+    assert!(started.elapsed() >= Duration::from_secs(1) && started.elapsed() < Duration::from_secs(4));
+    assert_eq!(rig.playlists(), 1);
+}
+
+/// The same against KinAMP itself, built for this machine with a silent sink:
+/// `VERSO_KINAMP=<KinAMP-minimal> cargo test -p verso real_kinamp -- --ignored`
+/// (build with `-DGST10=ON -DKINAMP_MINIMAL_ONLY=ON -DKINAMP_KOBO=ON
+/// -DKINAMP_AUDIO_SINK="identity datarate=176400 ! fakesink sync=true"`).
+#[test]
+#[ignore = "needs a host build of KinAMP and ffmpeg"]
+fn real_kinamp() {
+    use std::process::{Command as Process, Stdio};
+    let binary = std::env::var_os("VERSO_KINAMP").expect("VERSO_KINAMP names a host KinAMP-minimal");
+    let dir = tempfile::tempdir().unwrap();
+    let track = dir.path().join("tone.m4a");
+    let made = Process::new("ffmpeg")
+        .args(["-loglevel", "error", "-f", "lavfi", "-i", "sine=f=440:d=20", "-c:a", "aac"])
+        .arg(&track)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mut daemon = Process::new(binary)
+        .arg("--idle")
+        .current_dir(dir.path())
+        .env("KINAMP_RUNTIME_DIR", dir.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut player = Kinamp::new(Setup {
+        runtime: dir.path().into(),
+        audio_pipe: PathBuf::from("/tmp/kinamp_audio_pipe"),
+        bluetooth: Box::new(|| None),
+        timeouts: Setup::device().timeouts,
+    });
+    let port = Port::new(dir.path());
+    let started = Instant::now();
+    while !(port.running() && port.status().unwrap().is_some()) {
+        assert!(started.elapsed() < Duration::from_secs(5), "the daemon didn't start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let until = |player: &mut Kinamp, what: &str, done: &dyn Fn(&Status) -> bool| loop {
+        let status = player.status();
+        assert!(status.state != State::Error, "{what}: {status:?}");
+        if done(&status) {
+            break status;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "no {what}: {status:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let position = |s: &Status| s.position.unwrap_or(0.0);
+
+    player.open(&track, 4.5, false, 1.5).unwrap();
+    let speed = player.supports_speed();
+    until(&mut player, "audio", &|s| s.state == State::Playing && position(s) >= 6.0);
+    player.set_paused(true).unwrap();
+    let paused = position(&until(&mut player, "a pause", &|s| s.state == State::Paused));
+    std::thread::sleep(Duration::from_secs(3));
+    player.set_paused(false).unwrap();
+    until(&mut player, "a resume", &|s| s.state == State::Playing);
+    std::thread::sleep(Duration::from_secs(2));
+    let resumed = position(&player.status());
+    assert!(resumed >= paused && resumed <= paused + 4.5, "paused at {paused}, then {resumed}");
+    player.seek(2.0).unwrap();
+    let back = until(&mut player, "a seek back", &|s| position(s) < resumed);
+    assert!(position(&back) >= 2.0);
+    player.seek(17.0).unwrap();
+    until(&mut player, "the end", &|s| s.state == State::Ended);
+    player.stop().unwrap();
+    until(&mut player, "release", &|s| s.state == State::Idle);
+    println!("speed {speed}: paused at {paused}, resumed to {resumed}");
+    let _ = port.send(&[Command::Quit]);
+    let _ = daemon.wait();
+}

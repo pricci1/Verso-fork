@@ -1,29 +1,38 @@
 //! The audio player behind Read along; `readalong::worker` is its only caller.
-//! `open` picks the player: mpv in the simulator's window, and a silent
-//! scripted one headless, so captures and tests are repeatable. The Kindle has
-//! none yet.
+//! `open` picks the player: KinAMP on the Kindle, mpv in the simulator's
+//! window, and a silent scripted one headless, so captures and tests are
+//! repeatable. `VERSO_SIM_AUDIO=kinamp` runs the Kindle's in the simulator.
 
 use anyhow::Result;
 use std::path::Path;
 #[cfg(feature = "desktop")]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
+pub mod kinamp;
 #[cfg(feature = "desktop")]
 mod mpv;
 #[cfg(any(feature = "desktop", test))]
 pub mod scripted;
 
+/// The simulator's player.
 #[cfg(feature = "desktop")]
-static SCRIPTED: AtomicBool = AtomicBool::new(false);
+#[derive(Clone, Copy)]
+pub enum Sim {
+    Mpv,
+    Script,
+    Kinamp,
+}
 
-/// Plays the scripted player from here on, not mpv.
 #[cfg(feature = "desktop")]
-pub fn use_script() {
-    SCRIPTED.store(true, Ordering::Relaxed);
+static SIM: AtomicU8 = AtomicU8::new(Sim::Mpv as u8);
+
+/// Plays with this from here on.
+#[cfg(feature = "desktop")]
+pub fn use_sim(player: Sim) {
+    SIM.store(player as u8, Ordering::Relaxed);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))] // The Kindle has no player yet.
 pub enum State {
     #[default]
     Idle,
@@ -44,6 +53,8 @@ pub struct Status {
     pub error: Option<String>,
     /// The error left nothing claimed, so starting again may work.
     pub recoverable: bool,
+    /// Output went away, and the player holds the track paused.
+    pub interrupted: bool,
 }
 
 /// One player session. Commands return once accepted; `status` shows when
@@ -57,47 +68,19 @@ pub trait Adapter {
     fn status(&mut self) -> Status;
     fn set_speed(&mut self, speed: f64) -> Result<()>;
     fn supports_speed(&self) -> bool;
-    /// Ends the session, waiting a bounded time for the player to go.
-    fn close(&mut self);
-}
-
-#[cfg(not(feature = "desktop"))]
-struct Unavailable;
-
-#[cfg(not(feature = "desktop"))]
-impl Adapter for Unavailable {
-    fn open(&mut self, _: &Path, _: f64, _: bool, _: f64) -> Result<()> {
-        anyhow::bail!("Read along can't play audio on this device yet")
-    }
-    fn set_paused(&mut self, _: bool) -> Result<()> {
-        Ok(())
-    }
-    fn seek(&mut self, _: f64) -> Result<()> {
-        Ok(())
-    }
-    fn stop(&mut self) -> Result<()> {
-        Ok(())
-    }
-    fn status(&mut self) -> Status {
-        Status { recoverable: true, ..Status::default() }
-    }
-    fn set_speed(&mut self, _: f64) -> Result<()> {
-        Ok(())
-    }
-    fn supports_speed(&self) -> bool {
-        false
-    }
-    fn close(&mut self) {}
+    /// Ends the session, waiting a bounded time for the player to go. False if
+    /// it may still hold the file.
+    fn close(&mut self) -> bool;
 }
 
 /// The device's player.
 pub fn open() -> Box<dyn Adapter> {
     #[cfg(feature = "desktop")]
-    return if SCRIPTED.load(Ordering::Relaxed) {
-        Box::new(scripted::Scripted::new(scripted::clock()))
-    } else {
-        Box::new(mpv::Mpv::new("mpv", &[]))
+    return match SIM.load(Ordering::Relaxed) {
+        x if x == Sim::Script as u8 => Box::new(scripted::Scripted::new(scripted::clock())),
+        x if x == Sim::Kinamp as u8 => Box::new(kinamp::Kinamp::new(kinamp::Setup::device())),
+        _ => Box::new(mpv::Mpv::new("mpv", &[])),
     };
     #[cfg(not(feature = "desktop"))]
-    Box::new(Unavailable)
+    Box::new(kinamp::Kinamp::new(kinamp::Setup::device()))
 }

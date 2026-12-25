@@ -137,8 +137,9 @@ impl Adapter for Scripted {
         true
     }
 
-    fn close(&mut self) {
+    fn close(&mut self) -> bool {
         self.track = None;
+        true
     }
 }
 

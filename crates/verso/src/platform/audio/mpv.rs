@@ -434,9 +434,10 @@ impl Adapter for Mpv {
         true
     }
 
-    fn close(&mut self) {
+    fn close(&mut self) -> bool {
         self.process = None;
         self.protocol = Protocol::default();
+        true
     }
 }
 

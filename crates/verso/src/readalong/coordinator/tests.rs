@@ -20,6 +20,8 @@ struct Deck {
     files: Vec<String>,
     fail_extract: Option<bool>,
     fail_remove: bool,
+    /// `close` can't confirm the file is free.
+    holds_on_close: bool,
 }
 
 #[derive(Clone, Default)]
@@ -89,8 +91,10 @@ impl Adapter for Fake {
     fn supports_speed(&self) -> bool {
         true
     }
-    fn close(&mut self) {
-        self.0.borrow_mut().log.push("close".into());
+    fn close(&mut self) -> bool {
+        let mut deck = self.0.borrow_mut();
+        deck.log.push("close".into());
+        !deck.holds_on_close
     }
 }
 
@@ -306,6 +310,35 @@ fn stop_releases_the_file_and_close_removes_everything() {
     let _files = c.close();
     assert_eq!(fake.take_log(), ["close"]);
     assert!(fake.files().is_empty());
+
+    // A player that may still hold the file keeps it.
+    let (c, fake) = playing();
+    fake.0.borrow_mut().holds_on_close = true;
+    let _files = c.close();
+    assert_eq!(fake.take_log(), ["stop", "close"]);
+    assert_eq!(fake.files(), ["a"]);
+}
+
+#[test]
+fn lost_output_pauses_narration_until_resumed() {
+    let (mut c, fake) = playing();
+    fake.0.borrow_mut().status.interrupted = true;
+    fake.set(Player::Paused);
+    fake.at(2.5);
+    c.poll();
+    c.poll();
+    let status = c.status();
+    assert_eq!((status.state, status.clip, status.errors), (State::Paused, Some(1), 1));
+    assert_eq!(status.error.as_deref(), Some("Bluetooth is off. Narration is paused."));
+    // Still off: paused again, and said again.
+    c.resume();
+    c.poll();
+    assert_eq!((c.status().state, c.status().errors), (State::Paused, 2));
+    fake.0.borrow_mut().status.interrupted = false;
+    c.resume();
+    fake.set(Player::Playing);
+    c.poll();
+    assert_eq!((c.status().state, c.status().errors), (State::Playing, 2));
 }
 
 #[test]

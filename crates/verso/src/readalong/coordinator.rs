@@ -252,6 +252,11 @@ impl Coordinator {
             return self.fail(message, false);
         }
         let previous = self.position;
+        if player.interrupted && self.state == State::Playing {
+            self.state = State::Paused;
+            self.error = Some("Bluetooth is off. Narration is paused.".into());
+            self.errors += 1;
+        }
         if let Some(position) = player.position
             && (self.state != State::Paused || player.state == Player::Paused)
         {
@@ -278,14 +283,15 @@ impl Coordinator {
         }
     }
 
-    /// Stops the player and removes the extracted files, without waiting for
-    /// the player to report them free.
+    /// Stops the player and removes the extracted files. A player that may
+    /// still hold them keeps them until Verso next starts.
     pub fn close(mut self) -> Box<dyn Files> {
         if !matches!(self.state, State::Loading | State::Stopping) {
             let _ = self.player.stop();
         }
-        self.player.close();
-        self.files.cleanup();
+        if self.player.close() {
+            self.files.cleanup();
+        }
         self.files
     }
 

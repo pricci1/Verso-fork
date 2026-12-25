@@ -566,7 +566,8 @@ pub enum ScriptStep {
 /// A platform without a window that plays `script`, saves what's on its
 /// "screen" to `path` as a PNG after every update, and then quits.
 /// `device`: the simulator preset from `--device`. It plays no sound:
-/// narration runs on a scripted clock, or with `VERSO_SIM_AUDIO=mpv` on mpv.
+/// narration runs on a scripted clock, or with `VERSO_SIM_AUDIO` on `mpv` or
+/// `kinamp` (which `KINAMP_DIR` and `KINAMP_RUNTIME_DIR` point at).
 pub fn open_headless(
     path: &std::path::Path,
     script: Vec<ScriptStep>,
@@ -574,9 +575,11 @@ pub fn open_headless(
 ) -> Result<Box<dyn Platform>> {
     #[cfg(feature = "desktop")]
     {
-        if std::env::var_os("VERSO_SIM_AUDIO").is_none_or(|player| player != "mpv") {
-            audio::use_script();
-        }
+        audio::use_sim(match std::env::var("VERSO_SIM_AUDIO").as_deref() {
+            Ok("mpv") => audio::Sim::Mpv,
+            Ok("kinamp") => audio::Sim::Kinamp,
+            _ => audio::Sim::Script,
+        });
         Ok(Box::new(headless::Headless::new(path, script, sim_device::SimDevice::from_env(device)?)?))
     }
     #[cfg(feature = "kindle")]
