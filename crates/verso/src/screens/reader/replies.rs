@@ -450,7 +450,9 @@ impl Reader {
             _ => Turn::Jump,
         };
         self.stats_turn = turn;
-        let carried = self.narration_turns_to(page.generation, page.number);
+        let followed = self.narration_turns_to(page.generation, page.number);
+        // Forward, that counts for reading as the reader's own turn does.
+        let carried = followed && shown_page.is_some_and(|shown| page.number > shown);
         // Sent once the page is on screen; a page displayed before then
         // replaces it.
         self.page_status = (turn == Turn::Forward || carried).then_some(paging::PageStatus::TurnedForward);
@@ -466,7 +468,7 @@ impl Reader {
         }
         // The reading mark lasts until the reader turns the page; a jump
         // away and back keeps it.
-        if stepped && self.shown.is_some() {
+        if (stepped || followed) && self.shown.is_some() {
             self.clear_reading_mark();
         }
         self.highlight = None;

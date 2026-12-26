@@ -530,7 +530,8 @@ opening. Amazon's AZW3, KFX and MOBI books aren't supported.
   to move it, or long-press the dot to remove it. The dot stays across sleep
   and closing the book, and it does not appear in **Notes**. Following a link
   or jumping to another page keeps it, so you can come back to it. It clears
-  on its own when you turn a page. You can turn this off in **Settings →
+  on its own when you turn a page, or when Read along turns it for you. Read
+  along's margin bar leaves a gap around it. You can turn this off in **Settings →
   Reading → Tap zones**. Comics have no reading mark: there, a long-press
   zooms into a panel, or into a quarter of the page (see **Page view**).
 - **Confirm before exiting** (**Settings → Advanced**, off by default): when on,

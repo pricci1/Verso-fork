@@ -119,11 +119,11 @@ pub(super) struct ReadAlong {
     marks: Vec<Rect>,
     /// The generation and page the marks belong to.
     marked: Option<(u64, usize)>,
-    /// The page a Follow turn is going to, and whether playback carried it
-    /// forward there; any other turn is the reader's.
+    /// The page a Follow turn is going to, and whether it leaves the page
+    /// that was showing the narration; any other turn is the reader's.
     follow_to: Option<(usize, bool)>,
     /// The (generation, page) that showed the narration at the last look, so
-    /// a turn forward from it is playback's and no jump.
+    /// a turn from it is playback's and no jump.
     in_step: Option<(u64, usize)>,
     /// Return to narration was chosen and its turn hasn't been made.
     returning: bool,
@@ -255,10 +255,10 @@ impl Reader {
                 self.ask_rects((passage, generation, goal), range);
                 return;
             }
-            let carried = !self.narration.returning
-                && self.settled_page().is_some_and(|at| self.narration.in_step == Some(at) && goal > at.1);
+            let in_step =
+                !self.narration.returning && self.settled_page().is_some_and(|at| self.narration.in_step == Some(at));
             self.narration.returning = false;
-            self.narration.follow_to = Some((goal, carried));
+            self.narration.follow_to = Some((goal, in_step));
             self.go_to_part(goal, 0, false, true, cx);
         }
         // A cached page is already shown.
@@ -444,8 +444,8 @@ impl Reader {
     }
 
     /// Called before a different page is shown: a turn or jump that Follow
-    /// didn't ask for suspends it. True when playback carried the reading
-    /// forward to this page, which counts as the reader's own turn does.
+    /// didn't ask for suspends it. True when playback moved the reading on to
+    /// this page from the one it was on, which is a page turn, not a jump.
     pub(super) fn narration_turns_to(&mut self, generation: u64, number: usize) -> bool {
         let asked = self.narration.follow_to.take();
         let Some(previous) = self.shown.as_ref() else { return false };
@@ -453,10 +453,10 @@ impl Reader {
         if previous.generation != generation || previous.number == number {
             return false;
         }
-        if let Some((goal, carried)) = asked
+        if let Some((goal, in_step)) = asked
             && goal == number
         {
-            return carried;
+            return in_step;
         }
         self.narration.in_step = None;
         if !engaged(self.narration.update.status.state) {

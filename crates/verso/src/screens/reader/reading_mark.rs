@@ -209,6 +209,21 @@ impl ReadingMarkState {
         true
     }
 
+    /// The dot on the page at `page_position` with paper around it, which
+    /// Read along's margin bar leaves clear.
+    pub fn clearance(
+        &self,
+        screen: Rect,
+        geometry: &PageGeometry,
+        page_position: &Position,
+        t: &Theme,
+    ) -> Option<Rect> {
+        let mark = self.mark.as_ref().filter(|mark| mark.page_position == *page_position)?;
+        let center = dot_center(mark, screen, geometry, t);
+        let reach = dot_radius(t) + t.mm(0.8);
+        Some(Rect::new(center.x - reach, center.y - reach, 2 * reach + 1, 2 * reach + 1))
+    }
+
     /// Draws the margin dot when the current page matches its saved position.
     pub fn draw(&self, cx: &mut DrawCx, screen: Rect, geometry: &PageGeometry, page_position: &Position) {
         if let Some(mark) = &self.mark

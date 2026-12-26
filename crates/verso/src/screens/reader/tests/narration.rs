@@ -1,6 +1,7 @@
 //! Read along's mark and Follow, against a stand-in playback session: the
 //! test plays the parts of `verso-readalong` and `verso-book`.
 
+use super::super::reading_mark::{dot_center, dot_radius, y_to_bp};
 use super::*;
 use crate::document::TextRange;
 use crate::document::thread::{Passage, ReadAlongQuery, ReadAlongResult};
@@ -11,6 +12,7 @@ use crate::readalong::place::{Narration, Place};
 use crate::readalong::timeline::Timeline;
 use crate::readalong::worker::{Request, Session, Update};
 use crate::screens::reader::narration_bar::BarEvent;
+use crate::store::{MarginSide, ReadingMark};
 use std::sync::mpsc;
 
 /// What the reader last asked `verso-book` for.
@@ -722,6 +724,60 @@ fn follow_waits_for_a_newer_position_card_and_taking_it_is_a_jump() {
         }
         remove_store("narration-card");
     }
+}
+
+#[test]
+fn a_follow_turn_clears_the_reading_mark_either_way_and_returning_keeps_it() {
+    let mark = || ReadingMark { side: MarginSide::Left, y_bp: 100, page_position: Position("page-0".into()) };
+    remove_store("narration-dot-turns");
+    let mut book = Book::new("narration-dot-turns").on_page(5);
+    book.narrate(0, 100);
+    for (clip, page) in [(1, 6), (2, 3)] {
+        book.r.reading_mark.mark = Some(mark());
+        book.follow(clip, page);
+        assert!(book.r.reading_mark.mark.is_none(), "turned to page {page}");
+    }
+    // Looking elsewhere and coming back are jumps.
+    book.event(|r, cx| r.step(-1, cx));
+    book.arrive(2);
+    book.report();
+    book.asked();
+    book.r.reading_mark.mark = Some(mark());
+    book.r.return_to_narration();
+    book.report();
+    book.rects(100);
+    book.report();
+    assert_eq!(book.r.shown.as_ref().unwrap().number, 3);
+    assert!(book.r.reading_mark.mark.is_some());
+    remove_store("narration-dot-turns");
+}
+
+#[test]
+fn the_margin_bar_breaks_around_a_reading_mark_beside_it() {
+    remove_store("narration-dot");
+    let mut book = Book::new("narration-dot");
+    book.play(State::Playing, Some(0), 0);
+    book.asked();
+    book.passage(0, &[]);
+    book.report();
+    book.asked();
+    book.reply(ReadAlongResult::PassageRects(Some(vec![(Rect::new(80, 100, 200, 200), None)])));
+    let (screen, geometry) = (book.r.screen, book.r.page_geometry(book.theme.dpi));
+    let mark = ReadingMark {
+        side: MarginSide::Left,
+        y_bp: y_to_bp(200, screen, &geometry),
+        page_position: book.r.shown.as_ref().unwrap().position.clone(),
+    };
+    let dot = dot_center(&mark, screen, &geometry, &book.theme);
+    let [(x, top, height)] = <[_; 1]>::try_from(bars(&book)).unwrap();
+    book.r.reading_mark.mark = Some(mark);
+    let pixels = frame(&mut book.r, &book.theme);
+    let ink = |y: i32| pixels[(y * 600 + x) as usize] < 128;
+    let radius = dot_radius(&book.theme);
+    assert!((dot.x - radius..=dot.x + radius).contains(&x), "the dot sits where the bar runs");
+    assert!(ink(top) && ink(top + height - 1));
+    assert!(!ink(dot.y - radius - 1) && !ink(dot.y + radius + 1), "paper between them");
+    remove_store("narration-dot");
 }
 
 #[test]

@@ -56,8 +56,15 @@ impl Reader {
             let line = if cx.canvas.mode() == crate::gfx::ColorMode::Color32 { line * 3 / 2 } else { line };
             crate::document::thread::Paint::draw(&page.painted, cx.canvas, line);
             if page.generation == self.cache.generation && !self.layout.busy() && !self.layout.trying() {
+                // The reading mark's dot shares the margin with the bar, which
+                // breaks around it.
+                let dot = (self.settings.reading_mark)
+                    .then(|| self.reading_mark.clearance(self.screen, &geometry, &page.position, t))
+                    .flatten();
                 for &rect in self.narration_marks((page.generation, page.number)) {
-                    cx.canvas.fill_rect(rect, INK);
+                    for part in around(rect, dot) {
+                        cx.canvas.fill_rect(part, INK);
+                    }
                 }
             }
         }
@@ -152,4 +159,15 @@ pub(super) fn bar_data<'a>(
         pages_stale: bars.pages_stale,
         l10n,
     }
+}
+
+/// What of `rect` lies above and below `hole`, where the two overlap.
+fn around(rect: Rect, hole: Option<Rect>) -> impl Iterator<Item = Rect> {
+    let parts = match hole.filter(|hole| rect.intersect(hole).is_some()) {
+        Some(hole) => {
+            [Rect { h: hole.y - rect.y, ..rect }, Rect { y: hole.bottom(), h: rect.bottom() - hole.bottom(), ..rect }]
+        }
+        None => [rect, Rect::default()],
+    };
+    parts.into_iter().filter(|part| part.h > 0)
 }
