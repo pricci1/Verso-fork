@@ -1688,6 +1688,21 @@ mod tests {
         assert_eq!(after(Some(&early), "/b"), Some((5, None)), "another page");
         assert_eq!(after(None, "/b"), None);
     }
+    /// The record and setting as the read-along build on the older base
+    /// (8e37a6d) wrote them: a renamed field would lose saved places.
+    #[test]
+    fn the_listening_place_the_older_read_along_build_wrote_still_loads() -> Result<()> {
+        let record = r#"{"position":"/body[1]/DocFragment[1]/body[1]/p[7]/text()[1].0","page":2,"progress":2495,"last_opened":1798249643,"finished":false,"status_at":0,"rereading":false,"did_not_finish":false,"hidden_from_continue":false,"language":{"code":"nb","reliable":false,"version":1},"readalong":{"place":{"clip":6,"spine_index":0,"xpointers":["/body[1]/DocFragment[1]/body[1]/p[7]/text()[1].0","/body[1]/DocFragment[1]/body[1]/p[7]/text()[1].367"],"audio_time":6.0,"content_hash":"014c"},"speed":1.2}}"#;
+        let state: BookState = serde_json::from_str(record)?;
+        let narration = state.readalong.expect("the narration record");
+        assert_eq!((state.page, narration.speed), (2, Some(1.2)));
+        let place = narration.place.expect("the place");
+        assert_eq!((place.clip, place.spine_index, place.audio_time, place.content_hash.as_str()), (6, 0, 6.0, "014c"));
+        assert!(place.xpointers[1].0.ends_with("p[7]/text()[1].367"), "{:?}", place.xpointers);
+        let settings: Settings = serde_json::from_str(r#"{"setup_done":true,"narration_mark":"underline"}"#)?;
+        assert_eq!(settings.narration_mark, NarrationMark::Underline);
+        Ok(())
+    }
     #[test]
     fn old_book_state_reads_as_raw_progress_and_writes_nothing_new() -> Result<()> {
         let old: BookState = serde_json::from_str(r#"{"position":"/body/p[1]","page":3,"progress":4200}"#)?;
