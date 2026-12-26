@@ -665,6 +665,24 @@ fn only_a_turn_playback_carries_onto_the_last_page_finishes_the_book() {
     book.follow(1, 9);
     assert_eq!(status(&mut book), (true, false));
     remove_store("narration-finished");
+    // With notes left out, the last main page finishes it, and Follow goes on
+    // into them.
+    remove_store("narration-notes");
+    let mut book = Book::new("narration-notes").on_page(5);
+    book.r.bars.hidden = crate::reader::hidden::Hidden::default().with_pages(10, std::iter::once(7..10));
+    book.narrate(0, 100);
+    book.follow(1, 6);
+    assert_eq!(status(&mut book), (true, false));
+    // Not `follow`: the page after was already asked for ahead.
+    book.play(State::Playing, Some(2), 0);
+    assert_eq!(book.asked(), [Asked::Passage(2)]);
+    book.passage(7, &[]);
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(7)]);
+    book.rects(100);
+    book.arrive(7);
+    assert_eq!((book.r.shown.as_ref().unwrap().number, book.marks()), (7, vec![100]));
+    remove_store("narration-notes");
 }
 
 #[test]
