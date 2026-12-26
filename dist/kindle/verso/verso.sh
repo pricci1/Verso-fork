@@ -67,13 +67,16 @@ AUTO_LIGHT_MARKER="${TMP}/verso-auto-light"
 PAGE_KEYS="fsrkeypadEnable fsrkeypadPrevEnable fsrkeypadNextEnable"
 
 # Amazon's background jobs the reader doesn't need while Verso runs: store
-# helpers, the KFX renderer, sync, the indexer, metrics and audio. Pausing
-# them would free no memory (Kindles have no swap); stopping them frees about
-# 124 MB on a PW6. The first nine are KOReader's list; minerva_service takes
-# platformmetricsd and minervaproxy with it. A job counts only if its .conf
-# is in UPSTART_DIR and upstart says it's start/running; restore starts again
-# only what a launcher stopped (SERVICES_MARKER), and only names on this list.
+# helpers, the KFX renderer, sync, the indexer and metrics. Pausing them
+# would free no memory (Kindles have no swap); stopping them, with the audio
+# jobs below, freed about 124 MB on a PW6. The first nine are KOReader's list;
+# minerva_service takes platformmetricsd and minervaproxy with it. A job
+# counts only if its .conf is in UPSTART_DIR and upstart says it's
+# start/running; restore starts again only what a launcher stopped
+# (SERVICES_MARKER), and only names on this list.
 # statusbar is stopped with the drawing (stop_drawing). Never add:
+# - playermgr, playermgr_limit, ttsorchestrator (Amazon's audio): Read along
+#   has only been proven on a Kindle with them running.
 # - juno-acs-helper: its start emits acs_helper_ready, which starts
 #   clickstream_logging (usage logging) even when it was off.
 # - otav3, otaupd (firmware updates): often stopped on purpose on jailbroken
@@ -83,8 +86,7 @@ PAGE_KEYS="fsrkeypadEnable fsrkeypadPrevEnable fsrkeypadNextEnable"
 #   the ace_* chain, and everything Verso or this launcher uses: powerd,
 #   appmgrd, lipcd, dbus, Wi-Fi, Bluetooth, volumd, mtp, blanket and X.
 SERVICES="webreader kfxreader kfxview todo tmd rcm archive scanner fastmetrics minerva_service minervad \
-playermgr playermgr_limit phd progressivedownloads whisperstore acedropboxd battstressd ttsorchestrator \
-stackdumpd perfd"
+phd progressivedownloads whisperstore acedropboxd battstressd stackdumpd perfd"
 UPSTART_DIR="${VERSO_UPSTART_DIR:-/etc/upstart}"
 # What a launcher stopped, one name per line, each written before its stop;
 # under /tmp, as a reboot starts every job anyway. A killed launcher's is

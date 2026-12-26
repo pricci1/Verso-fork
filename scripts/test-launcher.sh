@@ -461,9 +461,9 @@ snapshot() {
 }
 
 # Amazon's upstart jobs on the pretend Kindle: five on the launcher's list,
-# statusbar, stored (unless Stop the Kindle Store is off), and otav3, which
-# isn't on it.
-UPSTART_JOBS="webreader kfxreader todo archive scanner statusbar stored otav3"
+# statusbar, stored (unless Stop the Kindle Store is off), and jobs that
+# aren't on it: otav3, and the audio ones Read along needs running.
+UPSTART_JOBS="webreader kfxreader todo archive scanner statusbar stored otav3 playermgr playermgr_limit ttsorchestrator"
 
 # Every job running, as after a boot.
 jobs_running() {
@@ -1580,7 +1580,7 @@ ui_restored_once
 services_once kfxreader todo scanner statusbar
 # A job that was off, one starting, and one off the list are never touched.
 ! grep -qE '^(stop|start) .*(webreader|archive)$' "${W}/calls" || fail "touched a job that wasn't running"
-! grep -q 'otav3' "${W}/calls" || fail "asked about a job off the list"
+! grep -qE 'otav3|playermgr|ttsorchestrator' "${W}/calls" || fail "asked about a job off the list"
 ! grep -q 'JunoStatusBarDriver' "${W}/calls" || fail "paused the status bar's process as well as its job"
 cp "${W}/jobs" "${W}/jobs.got"
 jobs_running

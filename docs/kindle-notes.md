@@ -154,19 +154,21 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
   **(measured)**; `/proc/comm` truncates it to `JunoStatusBarDr`) and `volumd`
   (keeps `/mnt/us` mounted if USB is plugged in). A background stopper then waits for
   `/tmp/verso-started` (30 s cap) and `stop -n`s each *running* job of the
-  `SERVICES` allowlist (KFX, `webreader`, store helpers, metrics, `phd`, audio,
-  `stackdumpd`; about 124 MB RSS on the PW6) that has a `/etc/upstart/<job>.conf`,
+  `SERVICES` allowlist (KFX, `webreader`, store helpers, metrics, `phd`,
+  `stackdumpd`; about 124 MB RSS on the PW6 with the audio jobs, now left
+  running) that has a `/etc/upstart/<job>.conf`,
   noting each name in `/tmp/verso-services-stopped` before stopping it (it runs
   no `rm`/`mv`/`sync`). Never stopped, with reasons in the launcher's
-  comment: `juno-acs-helper` (its start fires `clickstream_logging`),
+  comment: `playermgr*` and `ttsorchestrator` (Read along was proven only with
+  them running), `juno-acs-helper` (its start fires `clickstream_logging`),
   `otav3`/`otaupd` (starting them could bring an update that removes the
   jailbreak) and `contentpackd` (fonts). `stored` is stopped unless Settings →
   Advanced turns it off (an explicit `false` in `settings.json`): its `respawn_script` reboots on the 6th start in a row that lived
   under 10 s, so it is stopped only if `/tmp/stored_begin_time` is 10 s old.
   **(measured, PW2 5.12.2.2 emulator)** upstart 0.6.6 has `start -n`/`stop -n`;
-  5.12 lacks `statusbar`, `minerva*`, `playermgr*`, `progressivedownloads`,
-  `whisperstore`, `acedropboxd`, `battstressd`, `ttsorchestrator` and
-  `perfd`, so firmware differs and each job is checked.
+  5.12 lacks `statusbar`, `minerva*`, `progressivedownloads`,
+  `whisperstore`, `acedropboxd`, `battstressd` and `perfd`, so firmware
+  differs and each job is checked.
 - **Restore order** (ignores signals): put back the framebuffer grayscale flag
   and rotation a crashed Verso left (`/tmp/verso-fb-grayscale`,
   `/tmp/verso-fb-rotate`), `SIGCONT` `JunoStatusBarDriver` and
