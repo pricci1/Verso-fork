@@ -477,6 +477,9 @@ impl Reader {
                 log::info!("{} position offered: p. {} of {}", source.kind(), page + 1, self.pages);
                 let card = offer::Card::new(source, page, &label, by_progress, percent, here, now, t, area, cx.l10n);
                 self.offer.show(card);
+                // The card sits where Read along's bar does. Narration plays
+                // on, and Follow waits for the answer.
+                self.narration.book.bar = None;
                 cx.redraw();
             }
         }

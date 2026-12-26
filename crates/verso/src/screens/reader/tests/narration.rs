@@ -686,6 +686,45 @@ fn only_a_turn_playback_carries_onto_the_last_page_finishes_the_book() {
 }
 
 #[test]
+fn follow_waits_for_a_newer_position_card_and_taking_it_is_a_jump() {
+    use super::super::offer::Answer;
+    for go in [false, true] {
+        remove_store("narration-card");
+        let mut book = Book::new("narration-card");
+        book.bar_open();
+        book.narrate(0, 100);
+        book.r.bars.opened = book.r.cache.generation;
+        book.r.offer.shown(1, 0);
+        // Another device's place arrives while page 0 is read aloud.
+        let remote = crate::sync::Remote { percent: Some(0.9), timestamp: 1, ..Default::default() };
+        book.event(|r, cx| r.offer_server(remote, 0, cx));
+        assert!(book.r.card_visible(), "shown over the page, not under the bar");
+        book.play(State::Playing, Some(1), 0);
+        assert_eq!(book.asked(), [Asked::Passage(1)]);
+        book.passage(1, &[]);
+        book.report();
+        // Marked where it is: no turn to page 1 under the card.
+        assert_eq!(book.asked(), [Asked::Rects(0)]);
+        book.rects(100);
+        let answer = if go { Answer::Go } else { Answer::Stay };
+        book.event(|r, cx| r.offer_answer(answer, Some(cx)));
+        if go {
+            book.arrive(9);
+            book.report();
+            assert!(book.browsing(), "a jump suspends Follow");
+            assert_eq!(book.r.shown.as_ref().unwrap().number, 9);
+        } else {
+            book.report();
+            assert_eq!(book.asked(), [Asked::Rects(1)]);
+            book.rects(100);
+            book.arrive(1);
+            assert_eq!(book.r.shown.as_ref().unwrap().number, 1);
+        }
+        remove_store("narration-card");
+    }
+}
+
+#[test]
 fn a_failed_start_explains_itself_over_the_bar() {
     let mut book = Book::new("narration-prompt");
     book.bar_open();

@@ -117,6 +117,15 @@ fn narration_stops_only_the_keepers_own_off_and_the_grace_starts_after_it() {
     step(&mut c, t);
     c.sleep(t);
     assert_eq!(step(&mut c, t), Some(false));
+    // A sync that ends while narrating leaves no off behind until it stops.
+    let mut c = core(true, false, t);
+    c.block_off();
+    let sync = c.hold();
+    step(&mut c, t);
+    c.release(sync, t);
+    assert_eq!(step(&mut c, t + GRACE * 3), None);
+    c.unblock_off(t + GRACE * 3);
+    assert_eq!(step(&mut c, t + GRACE * 4), Some(false));
     // Automatic mode off, a feature's own on goes back off later, not under
     // the narration.
     let mut c = core(false, false, t);
