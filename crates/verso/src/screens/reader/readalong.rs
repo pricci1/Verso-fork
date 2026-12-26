@@ -833,7 +833,7 @@ impl Reader {
     }
 
     pub(super) fn detect_overlays(&mut self) {
-        if std::mem::replace(&mut self.narration.book.checked, true) {
+        if std::mem::replace(&mut self.narration.book.checked, true) || !crate::platform::audio::supported() {
             return;
         }
         let Some(path) = self.book_path.as_ref().filter(|p| BookFormat::from_path(p) == Some(BookFormat::Epub)) else {

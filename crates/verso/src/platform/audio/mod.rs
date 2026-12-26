@@ -115,6 +115,12 @@ pub fn on_exit() {
     kinamp::quit_idle(&kinamp::Setup::device().runtime);
 }
 
+/// Whether this device can play Read along: KinAMP is a Kindle program, so a
+/// Kobo or Tolino offers none of it.
+pub fn supported() -> bool {
+    crate::platform::device_name() == "Kindle"
+}
+
 /// The device's player.
 pub fn open() -> Box<dyn Adapter> {
     #[cfg(feature = "desktop")]

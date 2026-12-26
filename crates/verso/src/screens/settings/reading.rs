@@ -111,14 +111,17 @@ impl Page for ReadingPage {
             Row::link("highlights", PageId::Highlights.title(l10n))
                 .value(PageId::Highlights.summary(store))
                 .opens(PageId::Highlights),
-            Row::link("read_along", PageId::ReadAlong.title(l10n))
-                .value(PageId::ReadAlong.summary(store))
-                .opens(PageId::ReadAlong),
             Row::link("progress_sync", PageId::ProgressSync.title(l10n))
                 .value(PageId::ProgressSync.summary(store))
                 .keywords(l10n.keywords("reading-kw-sync"))
                 .opens(PageId::ProgressSync),
         ];
+        if audio::supported() {
+            let read_along = Row::link("read_along", PageId::ReadAlong.title(l10n))
+                .value(PageId::ReadAlong.summary(store))
+                .opens(PageId::ReadAlong);
+            rest.insert(1, read_along);
+        }
         if store.has_page_buttons() {
             rest.push(
                 Row::switch("swap", l10n.t("reading-swap-buttons"), s.swap_page_buttons)

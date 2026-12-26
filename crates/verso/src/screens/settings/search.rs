@@ -173,7 +173,8 @@ fn add_rows(id: PageId, t: &Theme, screen: Rect, env: &Env, out: &mut Vec<Entry>
             out.push(Entry::new(id, Some(row.id), name, row.current(l10n), &row.keywords));
         }
     }
-    for page in PageId::ALL.into_iter().filter(|p| p.parent() == Some(id) && !linked.contains(p)) {
+    let offered = |p: &PageId| *p != PageId::ReadAlong || crate::platform::audio::supported();
+    for page in PageId::ALL.into_iter().filter(|p| p.parent() == Some(id) && !linked.contains(p) && offered(p)) {
         out.push(page_entry(page, &env.store));
         add_rows(page, t, screen, env, out);
     }
