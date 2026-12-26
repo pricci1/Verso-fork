@@ -854,6 +854,7 @@ pub(super) fn fit_samples(
     samples.extend(SearchBar::new(t, screen, l10n).fit_samples(t, text));
     samples.extend(layout::fit_samples(t, screen, text, l10n));
     samples.extend(narration_prompt::fit_samples(t, screen, text, l10n));
+    samples.extend(narration_bar::NarrationBar::fit_samples(t, screen, text, l10n));
     samples
 }
 

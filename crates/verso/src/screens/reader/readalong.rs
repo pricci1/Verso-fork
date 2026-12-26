@@ -20,7 +20,7 @@
 //! next one's is known, so each change refreshes once; a Follow turn fetches
 //! the mark first and draws it with the new page.
 
-use super::narration_bar::{self, BarEvent, BarState, NarrationBar, Panel, View};
+use super::narration_bar::{self, BarEvent, BarState, NarrationBar, View};
 use super::narration_prompt::{NarrationPrompt, notice_text};
 use super::{EventCx, Overlay, Reader};
 use crate::document::thread::{Command, Passage, ReadAlongQuery, ReadAlongResult};
@@ -42,7 +42,7 @@ pub(super) type Detection = mpsc::Receiver<Result<Option<Overlays>, ()>>;
 
 type Boxes = Vec<(Rect, Option<TextLine>)>;
 
-const SEEK_SECONDS: f64 = 15.0;
+pub(super) const SEEK_SECONDS: f64 = 15.0;
 
 /// The passage (its first clip), layout generation and page of a mark.
 type Key = (usize, u64, usize);
@@ -151,7 +151,7 @@ pub(super) struct ReadAlong {
 /// What of the bar can change.
 #[derive(PartialEq)]
 enum Summary {
-    Expanded([String; 2], State, [bool; 3], Option<f64>, Option<Panel>),
+    Expanded(String, [String; 2], State, [bool; 3], Option<f64>, bool),
     Folded(crate::gfx::Icon, String),
 }
 
@@ -702,10 +702,6 @@ impl Reader {
         }
     }
 
-    pub(super) fn can_return_to_narration(&self) -> bool {
-        self.narration.book.browsing && self.narration.located.as_ref().is_some_and(|l| l.data.is_some())
-    }
-
     /// Follow on/off. Turning it on returns to the narration.
     pub(super) fn toggle_follow(&mut self) {
         if self.narration.book.browsing {
@@ -764,12 +760,7 @@ impl Reader {
             (None, Some(overlays)) => Status { book: overlays.timeline.book_progress("", 0.0), ..Status::default() },
             (None, None) => Status::default(),
         };
-        View {
-            status,
-            browsing: narration.book.browsing,
-            can_return: self.can_return_to_narration(),
-            can_resume: narration.book.saved.is_some(),
-        }
+        View { status, browsing: narration.book.browsing, can_resume: narration.book.saved.is_some() }
     }
 
     /// The narration bar and the Search bar don't show together.
@@ -818,10 +809,11 @@ impl Reader {
             let (icon, text) = narration_bar::compact(&view, cx.l10n);
             Summary::Folded(icon, text)
         } else {
+            let title = narration_bar::title(&view, cx.l10n);
+            let times = narration_bar::time_line(&view, cx.l10n);
             let seekable = view.status.duration.is_some();
-            let lines = narration_bar::status_lines(&view, cx.l10n);
-            let buttons = [view.can_return, view.can_resume, seekable];
-            Summary::Expanded(lines, view.status.state, buttons, view.status.speed, bar.panel)
+            let buttons = [view.browsing, view.can_resume, seekable];
+            Summary::Expanded(title, times, view.status.state, buttons, view.status.speed, bar.speed)
         };
         if self.narration.drawn.as_ref() != Some(&summary) {
             self.narration.drawn = Some(summary);
@@ -832,8 +824,7 @@ impl Reader {
     pub(super) fn on_narration_bar(&mut self, event: BarEvent, cx: &mut EventCx) {
         let Some(bar) = &mut self.narration.book.bar else { return };
         match event {
-            BarEvent::More => bar.panel = (bar.panel != Some(Panel::More)).then_some(Panel::More),
-            BarEvent::Speed => bar.panel = (bar.panel != Some(Panel::Speed)).then_some(Panel::Speed),
+            BarEvent::Speed => bar.speed = !bar.speed,
             BarEvent::Fold => bar.folded = true,
             BarEvent::Unfold => bar.folded = false,
             BarEvent::Close => self.narration.book.bar = None,
@@ -847,12 +838,10 @@ impl Reader {
                 self.clear_place();
             }
             BarEvent::Resume => self.resume_narration(),
-            BarEvent::StartHere => self.narrate_from_page(),
             BarEvent::StartOver => self.narrate_from_start(),
             BarEvent::Slower => self.set_speed(self.speed() - 0.1),
             BarEvent::ResetSpeed => self.set_speed(1.0),
             BarEvent::Faster => self.set_speed(self.speed() + 0.1),
-            BarEvent::Return => self.return_to_narration(),
         }
         cx.redraw();
         self.update_narration(cx);

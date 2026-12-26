@@ -3054,10 +3054,7 @@ readalong-mark = Narration mark
 readalong-mark-margin = Margin bar
 readalong-mark-underline = Underline
 readalong-kw-mark = margin bar, underline, highlight
-# The narration bar. Short: the buttons sit two or three in a row.
-readalong-seek-back = −15 s
-readalong-seek-forward = +15 s
-readalong-start-here = Start here
+# The narration bar. Short: its buttons sit two or three in a row.
 # Continue from the saved listening place.
 readalong-resume = Resume
 # Play the narration from the beginning of the book.
@@ -3066,15 +3063,8 @@ readalong-start-over = Start over
 readalong-slower = −0.1×
 readalong-normal-speed = Reset
 readalong-faster = +0.1×
-readalong-follow-on = Follow on
-readalong-follow-off = Follow off
 readalong-stop = Stop
-readalong-return = Return to narration
 # The bar's state.
-readalong-playing = Playing
-readalong-playing-browsing = Playing · browsing
-readalong-paused = Paused
-readalong-paused-browsing = Paused · browsing
 readalong-loading = Loading…
 readalong-stopping = Stopping…
 readalong-finished = Finished
@@ -3082,10 +3072,13 @@ readalong-unavailable-state = Unavailable
 readalong-ready = Ready
 # The folded bar before the chapter is known.
 readalong-name = Read along
-# $chapter is a number or —.
-readalong-chapter = Narrated chapter { $chapter }/{ $count }
-# Times in the audio file playing and in the whole book's narration.
-readalong-times = Track { $position } / { $duration } · Book { $elapsed } / { $total }
+# The bar's heading; $chapter is a number or —.
+readalong-chapter-of = Chapter { $chapter } of { $count }
+# Times in the audio file playing, and in the whole book's narration.
+readalong-track-time = Track { $position } / { $duration }
+readalong-book-time = Book { $elapsed } / { $total }
+# The switch for turning pages as the narration goes.
+readalong-turn-pages = Turn pages with narration
 readalong-stopped = Read along stopped. Reopen the book to try again.
 readalong-nothing-here = No narration here
 # The sheet that says why narration couldn't start or stopped.

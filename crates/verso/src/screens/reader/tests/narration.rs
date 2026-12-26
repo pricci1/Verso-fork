@@ -297,7 +297,6 @@ fn follow_turns_at_crossings_and_a_readers_turn_suspends_it() {
     // Turning back suspends it, and the crossing no longer turns.
     book.event(|r, cx| r.step(-1, cx));
     assert!(book.browsing());
-    assert!(book.r.can_return_to_narration());
     book.report();
     assert_eq!(book.asked(), [Asked::Rects(1)]);
     book.rects(100);
@@ -464,8 +463,6 @@ fn the_menu_opens_the_bar_and_only_sleep_and_close_end_playback_with_it() {
     // A sheet over the bar closes it; narration goes on.
     book.play(State::Playing, Some(2), 0);
     book.sent.clear();
-    // With More open the bar is taller than the menu's panel.
-    book.event(|r, cx| r.on_narration_bar(crate::screens::reader::narration_bar::BarEvent::More, cx));
     book.event(|r, cx| r.menu(cx));
     // The first frame under the sheet is already without the bar, so the
     // panel refreshes once.
@@ -485,25 +482,32 @@ fn the_menu_opens_the_bar_and_only_sleep_and_close_end_playback_with_it() {
 }
 
 #[test]
-fn the_speed_opens_its_controls_and_more_holds_close() {
-    let mut book = Book::new("narration-panels");
+fn the_bars_last_row_holds_start_over_the_switch_or_the_speed_controls() {
+    let mut book = Book::new("narration-rows");
     book.status.position = Some(0.25);
     book.status.duration = Some(5.0);
     book.status.speed = Some(1.0);
     book.bar_open();
-    book.narrate(0, 100);
     let tap = |book: &mut Book, button: fn(&NarrationBar) -> Rect| {
         draw_reader(&mut book.r, &book.theme);
         let at = button(&book.r.narration.controls).center();
         tap_at(&mut book.r, &book.theme, at);
     };
-    tap(&mut book, |bar| bar.buttons()[0]);
-    tap(&mut book, NarrationBar::faster);
-    assert_eq!(book.record().unwrap().speed, Some(1.1));
+    // Nothing plays: the row starts narration.
+    book.report();
+    tap(&mut book, |bar| bar.faster_and_start_over()[1]);
+    assert_eq!(book.asked(), [Asked::FindOnPage(0)]);
+    book.narrate(0, 100);
     tap(&mut book, |bar| bar.buttons()[2]);
+    assert!(book.browsing(), "switched off");
+    tap(&mut book, |bar| bar.buttons()[2]);
+    assert!(!book.browsing(), "and on again");
+    tap(&mut book, |bar| bar.buttons()[0]);
+    tap(&mut book, |bar| bar.faster_and_start_over()[0]);
+    assert_eq!(book.record().unwrap().speed, Some(1.1));
     tap(&mut book, |bar| bar.buttons()[3]);
     assert!(book.r.narration.book.bar.is_none());
-    remove_store("narration-panels");
+    remove_store("narration-rows");
 }
 
 #[test]
