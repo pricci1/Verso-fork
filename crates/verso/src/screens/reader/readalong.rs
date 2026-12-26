@@ -20,7 +20,7 @@
 //! next one's is known, so each change refreshes once; a Follow turn fetches
 //! the mark first and draws it with the new page.
 
-use super::narration_bar::{self, BarEvent, BarState, NarrationBar, View};
+use super::narration_bar::{self, BarEvent, BarState, NarrationBar, Panel, View};
 use super::narration_prompt::{NarrationPrompt, notice_text};
 use super::{EventCx, Overlay, Reader};
 use crate::document::thread::{Command, Passage, ReadAlongQuery, ReadAlongResult};
@@ -151,7 +151,7 @@ pub(super) struct ReadAlong {
 /// What of the bar can change.
 #[derive(PartialEq)]
 enum Summary {
-    Expanded([String; 2], State, [bool; 3], bool),
+    Expanded([String; 2], State, [bool; 3], Option<f64>, Option<Panel>),
     Folded(crate::gfx::Icon, String),
 }
 
@@ -820,7 +820,8 @@ impl Reader {
         } else {
             let seekable = view.status.duration.is_some();
             let lines = narration_bar::status_lines(&view, cx.l10n);
-            Summary::Expanded(lines, view.status.state, [view.can_return, view.can_resume, seekable], bar.more)
+            let buttons = [view.can_return, view.can_resume, seekable];
+            Summary::Expanded(lines, view.status.state, buttons, view.status.speed, bar.panel)
         };
         if self.narration.drawn.as_ref() != Some(&summary) {
             self.narration.drawn = Some(summary);
@@ -831,7 +832,8 @@ impl Reader {
     pub(super) fn on_narration_bar(&mut self, event: BarEvent, cx: &mut EventCx) {
         let Some(bar) = &mut self.narration.book.bar else { return };
         match event {
-            BarEvent::More => bar.more = !bar.more,
+            BarEvent::More => bar.panel = (bar.panel != Some(Panel::More)).then_some(Panel::More),
+            BarEvent::Speed => bar.panel = (bar.panel != Some(Panel::Speed)).then_some(Panel::Speed),
             BarEvent::Fold => bar.folded = true,
             BarEvent::Unfold => bar.folded = false,
             BarEvent::Close => self.narration.book.bar = None,

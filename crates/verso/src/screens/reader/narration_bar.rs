@@ -1,5 +1,7 @@
 //! The narration bar, after KOReadalong's `playbackdialog.lua`. Expanded, it
-//! lies over the bottom of the page and hides its last lines. Like the Search
+//! lies over the bottom of the page and hides its last lines: the status, a
+//! row with the speed, the transport in one pill and More, and the panel the
+//! speed or More opens. Like the Search
 //! bar it folds into the page's bottom bar, or to a short line on the edge
 //! when that bar is off.
 
@@ -7,11 +9,12 @@ use super::narration_prompt::notice_text;
 use crate::geom::{Point, Rect};
 use crate::gfx::{HAlign, Icon, TextStyle, Weight};
 use crate::i18n::L10n;
+use crate::platform::RefreshMode;
 use crate::readalong::coordinator::{State, Status};
 use crate::readalong::place::SPEEDS;
 use crate::screens::format::decimal;
 use crate::ui::gesture::{Direction, Gesture};
-use crate::ui::theme::{INK, INK2, PAPER, Theme};
+use crate::ui::theme::{INK, INK_FILL, INK2, INK3, LINE, PAPER, Theme};
 use crate::ui::widget::DrawCx;
 use crate::ui::widgets::{Button, ButtonKind, IconButton};
 use std::borrow::Cow;
@@ -23,6 +26,8 @@ pub(super) enum BarEvent {
     SeekForward,
     Follow,
     More,
+    /// Opens or closes the speed controls.
+    Speed,
     Fold,
     Unfold,
     Close,
@@ -36,11 +41,18 @@ pub(super) enum BarEvent {
     Faster,
 }
 
+/// What is open under the main row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Panel {
+    More,
+    Speed,
+}
+
 /// How the bar was left; kept when the screen turns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct BarState {
     pub folded: bool,
-    pub more: bool,
+    pub panel: Option<Panel>,
 }
 
 /// What the bar shows.
@@ -102,9 +114,6 @@ fn time_style(t: &Theme) -> TextStyle {
 pub(super) fn status_lines(view: &View, l10n: L10n) -> [String; 2] {
     let status = &view.status;
     let mut first = state_label(view, l10n).into_owned();
-    if let Some(speed) = status.speed {
-        first += &format!(" · {}", speed_label(speed, l10n));
-    }
     let chapter = status.book.chapter.map_or("—".into(), |c| c.to_string());
     let count = status.book.chapter_count.to_string();
     first += " · ";
@@ -155,6 +164,7 @@ pub(super) struct NarrationBar {
     band: Option<Rect>,
     /// Where a touch unfolds the folded bar.
     folded_touch: [Rect; 2],
+    speed: Button,
     back: Button,
     play: Button,
     forward: Button,
@@ -182,8 +192,9 @@ impl Default for NarrationBar {
             lines: [Rect::default(); 2],
             band: None,
             folded_touch: [Rect::default(); 2],
+            speed: button(),
             back: button(),
-            play: Button::new("", ButtonKind::Primary),
+            play: button(),
             forward: button(),
             follow: button(),
             more: button(),
@@ -207,28 +218,34 @@ impl NarrationBar {
     fn place(&mut self, t: &Theme, screen: Rect, view: &View, state: BarState, l10n: L10n) {
         let (pad, gap) = (t.mm(1.5), t.mm(1.5));
         let line = t.caption.line_height().ceil() as i32;
-        // Without speed support its row isn't there.
-        let rows = 2 + if state.more { 2 + i32::from(view.status.speed.is_some()) } else { 0 };
+        let status = &view.status;
+        let more = state.panel == Some(Panel::More);
+        // Without speed support its controls aren't there.
+        let speed_panel = state.panel == Some(Panel::Speed) && status.speed.is_some();
+        let rows = 1 + if more { 3 } else { i32::from(speed_panel) };
         let height = 2 * pad + 2 * line + rows * (t.target + gap);
         self.rect = screen.split_bottom(height).0;
         let content = self.rect.inset_xy(t.margin, pad);
         self.lines = [0, 1].map(|i| Rect::new(content.x, content.y + i * line, content.w, line));
         let row = |i: i32| Rect::new(content.x, content.y + 2 * line + gap + i * (t.target + gap), content.w, t.target);
 
-        let [back, play, forward] = <[Rect; 3]>::try_from(row(0).columns(3, gap)).expect("three columns");
+        // The speed, the transport and More, a little apart.
+        let main = row(0);
+        let apart = t.mm(3.0);
+        self.speed.place(Rect { w: 2 * main.h, ..main }, t);
+        self.more.place(Rect { x: main.right() - main.h, w: main.h, ..main }, t);
+        let x = main.x + 2 * main.h + apart;
+        let transport = Rect { x, w: main.right() - main.h - apart - x, ..main };
+        let [back, play, forward] = <[Rect; 3]>::try_from(transport.columns(3, 0)).expect("three columns");
         self.back.place(back, t);
         self.play.place(play, t);
         self.forward.place(forward, t);
 
-        let second = row(1);
+        let first = row(1);
         let icons = 2 * (t.target + gap);
-        let [follow, more] =
-            <[Rect; 2]>::try_from(Rect { w: second.w - icons, ..second }.columns(2, gap)).expect("two columns");
-        self.follow.place(follow, t);
-        self.more.place(more, t);
-        self.fold.place(Rect::new(second.right() - 2 * t.target - gap, second.y, t.target, t.target));
-        self.close.place(Rect::new(second.right() - t.target, second.y, t.target, t.target));
-
+        self.follow.place(Rect { w: first.w - icons, ..first }, t);
+        self.fold.place(Rect::new(first.right() - 2 * t.target - gap, first.y, t.target, t.target));
+        self.close.place(Rect::new(first.right() - t.target, first.y, t.target, t.target));
         let [resume, start, start_over] = <[Rect; 3]>::try_from(row(2).columns(3, gap)).expect("three columns");
         self.resume.place(resume, t);
         self.start.place(start, t);
@@ -236,15 +253,16 @@ impl NarrationBar {
         let [stop, returning] = <[Rect; 2]>::try_from(row(3).columns(2, gap)).expect("two columns");
         self.stop.place(stop, t);
         self.returning.place(returning, t);
-        let [slower, normal, faster] = <[Rect; 3]>::try_from(row(4).columns(3, gap)).expect("three columns");
+        let [slower, normal, faster] = <[Rect; 3]>::try_from(row(1).columns(3, gap)).expect("three columns");
         self.slower.place(slower, t);
         self.normal.place(normal, t);
         self.faster.place(faster, t);
 
-        let status = &view.status;
         let seekable = status.narrating() && status.duration.is_some();
         self.back.enabled = seekable;
         self.forward.enabled = seekable;
+        self.speed.enabled = status.speed.is_some();
+        self.speed.label = format!("{}×", decimal(status.speed.unwrap_or(1.0), 1, l10n));
         self.back.label = l10n.t("readalong-seek-back").into_owned();
         self.forward.label = l10n.t("readalong-seek-forward").into_owned();
         self.stop.label = l10n.t("readalong-stop").into_owned();
@@ -255,28 +273,19 @@ impl NarrationBar {
         self.normal.label = l10n.t("readalong-normal-speed").into_owned();
         self.faster.label = l10n.t("readalong-faster").into_owned();
         self.returning.label = l10n.t("readalong-return").into_owned();
-        self.play.label = l10n
-            .t(match status.state {
-                State::Playing => "readalong-pause",
-                State::Paused => "readalong-play",
-                State::Loading => "readalong-loading",
-                State::Stopping => "readalong-stopping",
-                State::Error => "readalong-unavailable-state",
-                State::Idle | State::Ended => "readalong-start-here",
-            })
-            .into_owned();
         self.play.enabled = !matches!(status.state, State::Loading | State::Stopping | State::Error);
         self.follow.label =
             l10n.t(if view.browsing { "readalong-follow-off" } else { "readalong-follow-on" }).into_owned();
-        self.follow.enabled = status.narrating();
-        self.more.label = l10n.t(if state.more { "readalong-less" } else { "readalong-more" }).into_owned();
-        let idle = matches!(status.state, State::Idle | State::Ended) && state.more;
-        self.stop.enabled = status.narrating() && state.more;
+        self.follow.enabled = status.narrating() && more;
+        self.fold.enabled = more;
+        self.close.enabled = more;
+        let idle = matches!(status.state, State::Idle | State::Ended) && more;
+        self.stop.enabled = status.narrating() && more;
         self.resume.enabled = idle && view.can_resume;
         self.start.enabled = idle;
         self.start_over.enabled = idle;
-        self.returning.enabled = view.can_return && state.more;
-        let speed = status.speed.filter(|_| state.more);
+        self.returning.enabled = view.can_return && more;
+        let speed = status.speed.filter(|_| speed_panel);
         // A player loading or gone can't change it.
         let settable = !matches!(status.state, State::Loading | State::Stopping | State::Error);
         self.slower.enabled = settable && speed.is_some_and(|s| s > *SPEEDS.start());
@@ -301,6 +310,7 @@ impl NarrationBar {
         }
         let mut event = None;
         for (button, tapped) in [
+            (&mut self.speed, BarEvent::Speed),
             (&mut self.back, BarEvent::SeekBack),
             (&mut self.play, BarEvent::Toggle),
             (&mut self.forward, BarEvent::SeekForward),
@@ -332,9 +342,16 @@ impl NarrationBar {
         self.folded_touch.iter().any(|r| r.contains(p))
     }
 
+    /// Speed, Play, More and, in More's panel, Close.
     #[cfg(test)]
-    pub fn buttons(&self) -> [Rect; 3] {
-        [self.play.rect(), self.follow.rect(), self.fold.rect()]
+    pub fn buttons(&self) -> [Rect; 4] {
+        [self.speed.rect(), self.play.rect(), self.more.rect(), self.close.rect()]
+    }
+
+    /// The speed controls' Faster.
+    #[cfg(test)]
+    pub fn faster(&self) -> Rect {
+        self.faster.rect()
     }
 
     /// `bottom_bar`: the page's bottom bar band, or None when that bar is off.
@@ -362,21 +379,70 @@ impl NarrationBar {
         let [first, second] = status_lines(view, cx.l10n);
         cx.line(&first, t.caption.weight(Weight::SemiBold).gray(INK), self.lines[0], HAlign::Center);
         cx.line(&second, time_style(t), self.lines[1], HAlign::Center);
-        for button in [&self.back, &self.play, &self.forward, &self.follow, &self.more] {
-            button.draw(cx);
-        }
-        self.fold.draw(cx);
-        self.close.draw(cx);
-        if state.more {
-            for button in [&self.resume, &self.start, &self.start_over, &self.stop, &self.returning] {
-                button.draw(cx);
+        self.draw_main_row(cx, view.status.state == State::Playing);
+        match state.panel {
+            Some(Panel::More) => {
+                for button in [&self.follow, &self.resume, &self.start, &self.start_over, &self.stop, &self.returning] {
+                    button.draw(cx);
+                }
+                self.fold.draw(cx);
+                self.close.draw(cx);
             }
-            if view.status.speed.is_some() {
+            Some(Panel::Speed) if view.status.speed.is_some() => {
                 for button in [&self.slower, &self.normal, &self.faster] {
                     button.draw(cx);
                 }
             }
+            _ => {}
         }
+    }
+
+    /// The speed and More as pills of their own, and between them Back, Play
+    /// or Pause and Forward sharing one, its middle filled.
+    fn draw_main_row(&self, cx: &mut DrawCx, playing: bool) {
+        let t = cx.theme;
+        let border = t.border as f32;
+        let (back, forward) = (self.back.rect(), self.forward.rect());
+        let transport = Rect { w: forward.right() - back.x, ..back };
+        for (rect, enabled) in [
+            (self.speed.rect(), self.speed.enabled),
+            (transport, self.back.enabled || self.play.enabled || self.forward.enabled),
+            (self.more.rect(), true),
+        ] {
+            let ink = if enabled { INK } else { LINE };
+            cx.canvas.stroke_rounded_rect(rect, rect.h as f32 / 2.0, border, ink);
+        }
+        // A pressed part inverts inside its pill's outline.
+        let part = |cx: &mut DrawCx, button: &Button| {
+            if !button.enabled {
+                INK3
+            } else if button.is_pressed() {
+                let inside = button.rect().inset(2 * t.border);
+                cx.canvas.fill_rounded_rect(inside, inside.h as f32 / 2.0, INK_FILL);
+                cx.hint(button.rect(), RefreshMode::Fast);
+                PAPER
+            } else {
+                INK
+            }
+        };
+        for button in [&self.speed, &self.back, &self.forward] {
+            let fg = part(cx, button);
+            cx.line(&button.label, t.button.gray(fg), button.rect(), HAlign::Center);
+        }
+        let fg = part(cx, &self.more);
+        cx.icon(Icon::Ellipsis, self.more.rect(), t.icon, fg);
+        // The other way round: filled until it is pressed.
+        let play = self.play.rect();
+        let fg = if !self.play.enabled {
+            INK3
+        } else if self.play.is_pressed() {
+            cx.hint(play, RefreshMode::Fast);
+            INK
+        } else {
+            cx.fill(play, INK_FILL);
+            PAPER
+        };
+        cx.icon(if playing { Icon::Pause } else { Icon::Play }, play, t.icon_small, fg);
     }
 
     /// The compact status in the middle of the bottom bar's band, Show bar on
@@ -452,7 +518,7 @@ mod tests {
         let l10n = L10n::default();
         assert_eq!(
             status_lines(&view, l10n),
-            ["Playing · 1.5× · Narrated chapter 3/12", "Track 0:01:01 / 1:00:00 · Book 0:00:01 / 1:02:05"]
+            ["Playing · Narrated chapter 3/12", "Track 0:01:01 / 1:00:00 · Book 0:00:01 / 1:02:05"]
         );
         let folded = compact(&view, l10n);
         assert_eq!(folded, (Icon::Play, "1.5× · 3/12".into()));
@@ -462,7 +528,7 @@ mod tests {
 
         view.browsing = true;
         view.status.state = State::Paused;
-        assert_eq!(status_lines(&view, l10n)[0], "Paused · browsing · 1.5× · Narrated chapter 3/12");
+        assert_eq!(status_lines(&view, l10n)[0], "Paused · browsing · Narrated chapter 3/12");
         assert_eq!(compact(&view, l10n).0, Icon::Pause);
 
         let error = Some(Notice::with("readalong-error-other", "the player failed"));

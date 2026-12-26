@@ -12,7 +12,7 @@ use crate::readalong::overlays::{Clip, Overlays};
 use crate::readalong::place::{Narration, Place};
 use crate::readalong::timeline::Timeline;
 use crate::readalong::worker::{Request, Session, Update};
-use crate::screens::reader::narration_bar::BarEvent;
+use crate::screens::reader::narration_bar::{BarEvent, NarrationBar};
 use crate::store::{MarginSide, ReadingMark};
 use std::sync::mpsc;
 
@@ -454,7 +454,7 @@ fn the_menu_opens_the_bar_and_only_sleep_and_close_end_playback_with_it() {
 
     // Play with nothing loaded starts from the page.
     draw_reader(&mut book.r, &book.theme);
-    let [play, _, _] = book.r.narration.controls.buttons();
+    let [_, play, _, _] = book.r.narration.controls.buttons();
     tap_at(&mut book.r, &book.theme, play.center());
     assert_eq!(book.asked(), [Asked::FindOnPage(0)]);
     book.reply(ReadAlongResult::Found(Some(2)));
@@ -482,6 +482,28 @@ fn the_menu_opens_the_bar_and_only_sleep_and_close_end_playback_with_it() {
     book.requests.try_iter().for_each(drop);
     assert_eq!(book.requests.try_recv().unwrap_err(), mpsc::TryRecvError::Disconnected);
     remove_store("narration-bar");
+}
+
+#[test]
+fn the_speed_opens_its_controls_and_more_holds_close() {
+    let mut book = Book::new("narration-panels");
+    book.status.position = Some(0.25);
+    book.status.duration = Some(5.0);
+    book.status.speed = Some(1.0);
+    book.bar_open();
+    book.narrate(0, 100);
+    let tap = |book: &mut Book, button: fn(&NarrationBar) -> Rect| {
+        draw_reader(&mut book.r, &book.theme);
+        let at = button(&book.r.narration.controls).center();
+        tap_at(&mut book.r, &book.theme, at);
+    };
+    tap(&mut book, |bar| bar.buttons()[0]);
+    tap(&mut book, NarrationBar::faster);
+    assert_eq!(book.record().unwrap().speed, Some(1.1));
+    tap(&mut book, |bar| bar.buttons()[2]);
+    tap(&mut book, |bar| bar.buttons()[3]);
+    assert!(book.r.narration.book.bar.is_none());
+    remove_store("narration-panels");
 }
 
 #[test]
@@ -842,7 +864,7 @@ fn a_failed_start_explains_itself_over_the_bar() {
         book.play(state, None, 0);
     };
     fail(&mut book, State::Idle, Notice::new("readalong-error-busy"));
-    assert_eq!(message(&book), "KinAMP is playing other audio. Stop it, then press Start again.");
+    assert_eq!(message(&book), "KinAMP is playing other audio. Stop it, then press Play again.");
     assert!(book.r.narration.book.bar.is_some(), "Start is still there");
     draw_reader(&mut book.r, &book.theme);
     let Overlay::Narration(prompt) = &book.r.overlay else { panic!("no prompt") };

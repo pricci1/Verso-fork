@@ -3066,12 +3066,8 @@ readalong-start-over = Start over
 readalong-slower = −0.1×
 readalong-normal-speed = Reset
 readalong-faster = +0.1×
-readalong-play = Play
-readalong-pause = Pause
 readalong-follow-on = Follow on
 readalong-follow-off = Follow off
-readalong-more = More
-readalong-less = Less
 readalong-stop = Stop
 readalong-return = Return to narration
 # The bar's state.
@@ -3096,11 +3092,11 @@ readalong-nothing-here = No narration here
 readalong-reopen = Reopen the book to try again.
 # Why narration couldn't start or stopped: on a sheet, or briefly at the
 # bottom of the page. KinAMP is the audio player's name.
-readalong-error-not-installed = KinAMP isn’t installed. Put it in the KinAMP folder on your Kindle, then press Start again.
+readalong-error-not-installed = KinAMP isn’t installed. Put it in the KinAMP folder on your Kindle, then press Play again.
 readalong-error-start-failed = Couldn’t start KinAMP.
-readalong-error-busy = KinAMP is playing other audio. Stop it, then press Start again.
-readalong-error-no-bluetooth = No Bluetooth audio device is connected. Connect one, then press Start again.
-readalong-error-not-ready = KinAMP didn’t become ready. Check its installation, then press Start again.
+readalong-error-busy = KinAMP is playing other audio. Stop it, then press Play again.
+readalong-error-no-bluetooth = No Bluetooth audio device is connected. Connect one, then press Play again.
+readalong-error-not-ready = KinAMP didn’t become ready. Check its installation, then press Play again.
 # Opus and MP4 are audio formats.
 readalong-error-no-audio = KinAMP didn’t start the audio. Stock KinAMP can’t play Opus in MP4; the optional player can.
 readalong-error-gone = KinAMP stopped running.
