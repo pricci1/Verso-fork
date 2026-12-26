@@ -4,6 +4,7 @@
 //! they aren't synced, and leftovers from a crash go at the next start.
 
 use super::coordinator::{Failure, Files};
+use crate::platform::audio::Notice;
 use anyhow::{Context, Result};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -38,7 +39,7 @@ impl Extractor {
         let mut entry = zip.by_name(audio_path).with_context(|| format!("missing EPUB entry {audio_path}"))?;
         std::fs::create_dir_all(&self.dir)?;
         if (self.free)(&self.dir)? < entry.size().saturating_add(MARGIN) {
-            let message = "Not enough free space for the narration audio".into();
+            let message = Notice::new("readalong-error-no-space");
             return Ok(Err(Failure { message, recoverable: true }));
         }
         // The player may go by the extension.
@@ -64,9 +65,8 @@ impl Extractor {
 
 impl Files for Extractor {
     fn extract(&mut self, audio_path: &str) -> Result<PathBuf, Failure> {
-        self.copy(audio_path).unwrap_or_else(|e| {
-            Err(Failure { message: format!("unable to extract the audio: {e:#}"), recoverable: false })
-        })
+        self.copy(audio_path)
+            .unwrap_or_else(|e| Err(Failure { message: Notice::of("readalong-error-extract", e), recoverable: false }))
     }
 
     fn remove(&mut self, path: &Path) -> Result<()> {

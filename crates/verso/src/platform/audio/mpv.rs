@@ -7,7 +7,7 @@
 //! so none of it plays from the wrong place. Each track observes properties
 //! under its own IDs, so a late report about the last one is ignored.
 
-use super::{Adapter, State, Status};
+use super::{Adapter, Notice, State, Status};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -145,7 +145,8 @@ impl Protocol {
     }
 
     fn fail(&mut self, message: String) {
-        self.status = Status { state: State::Error, error: Some(message), ..Status::default() };
+        let error = Some(Notice::with("readalong-error-other", message));
+        self.status = Status { state: State::Error, error, ..Status::default() };
     }
 
     fn receive(&mut self, message: &Value) {

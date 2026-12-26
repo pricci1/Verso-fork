@@ -5,7 +5,7 @@
 
 use super::overlays::Overlays;
 use super::timeline::BookProgress;
-use crate::platform::audio::{Adapter, State as Player};
+use crate::platform::audio::{Adapter, Notice, State as Player};
 use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,7 +28,7 @@ pub enum State {
 /// Why extraction failed, and whether trying again may work.
 #[derive(Debug)]
 pub struct Failure {
-    pub message: String,
+    pub message: Notice,
     pub recoverable: bool,
 }
 
@@ -50,7 +50,7 @@ pub struct Status {
     pub duration: Option<f64>,
     pub book: BookProgress,
     pub speed: Option<f64>,
-    pub error: Option<String>,
+    pub error: Option<Notice>,
     /// Counts errors, so each is shown once.
     pub errors: u64,
 }
@@ -81,7 +81,7 @@ pub struct Coordinator {
     pending: Option<Then>,
     /// An error left a file the player hasn't let go of yet.
     releasing: bool,
-    error: Option<String>,
+    error: Option<Notice>,
     errors: u64,
     speed: f64,
 }
@@ -153,7 +153,7 @@ impl Coordinator {
             && self.resource.is_some()
             && let Err(e) = self.player.set_speed(speed)
         {
-            self.fail(format!("unable to change playback speed: {e:#}"), false);
+            self.fail(Notice::of("readalong-error-speed", e), false);
         }
     }
 
@@ -186,7 +186,7 @@ impl Coordinator {
             return;
         }
         if let Err(e) = self.player.set_paused(true) {
-            return self.fail(format!("unable to pause audio: {e:#}"), false);
+            return self.fail(Notice::of("readalong-error-pause", e), false);
         }
         self.state = State::Paused;
         if let Some(position) = self.player.status().position {
@@ -201,7 +201,7 @@ impl Coordinator {
         }
         match self.player.set_paused(false) {
             Ok(()) => self.state = State::Playing,
-            Err(e) => self.fail(format!("unable to resume audio: {e:#}"), false),
+            Err(e) => self.fail(Notice::of("readalong-error-resume", e), false),
         }
     }
 
@@ -212,7 +212,7 @@ impl Coordinator {
         let (Some(position), Some(duration)) = (self.position, self.duration) else { return };
         let to = (position + seconds).clamp(0.0, duration);
         if let Err(e) = self.player.seek(to) {
-            return self.fail(format!("unable to seek audio: {e:#}"), false);
+            return self.fail(Notice::of("readalong-error-seek", e), false);
         }
         self.position = Some(to);
         self.update_clip(to);
@@ -248,15 +248,15 @@ impl Coordinator {
             return self.finish_release(&player);
         }
         if player.state == Player::Error {
-            let message = player.error.unwrap_or_else(|| "audio playback failed".into());
+            let message = player.error.unwrap_or(Notice::new("readalong-error-playback"));
             return self.fail(message, false);
         }
         let previous = self.position;
-        if let Some(why) = player.interrupted
+        if let Some(why) = player.interrupted.clone()
             && self.state == State::Playing
         {
             self.state = State::Paused;
-            self.error = Some(why.into());
+            self.error = Some(why);
             self.errors += 1;
         }
         if let Some(position) = player.position
@@ -323,21 +323,21 @@ impl Coordinator {
         self.resource = Some(Resource { audio_path, file: file.clone() });
         match self.player.open(&file, start, false, self.speed) {
             Ok(()) => end.into_iter().for_each(|end| self.player.narrated_until(end)),
-            Err(e) => self.fail(format!("{e:#}"), false),
+            Err(e) => self.fail(Notice::other(e), false),
         }
     }
 
     fn finish_load(&mut self, player: &crate::platform::audio::Status) {
         match player.state {
-            Player::Ended => self.fail("audio ended before it became ready".into(), false),
+            Player::Ended => self.fail(Notice::new("readalong-error-ended-early"), false),
             Player::Playing | Player::Paused if player.duration.is_some_and(|d| d.is_finite() && d > 0.0) => {
                 self.state = if player.state == Player::Paused { State::Paused } else { State::Playing };
                 self.position = Some(self.start);
                 self.duration = player.duration;
                 self.update_clip(self.start);
                 // It came up without output.
-                if let Some(why) = player.interrupted {
-                    self.error = Some(why.into());
+                if let Some(why) = player.interrupted.clone() {
+                    self.error = Some(why);
                     self.errors += 1;
                 }
             }
@@ -350,7 +350,7 @@ impl Coordinator {
         let start = self.overlays.timeline.clips[index].clip_begin;
         self.cursor = index;
         if let Err(e) = self.player.seek(start).and_then(|()| self.player.set_paused(false)) {
-            return self.fail(format!("unable to seek audio: {e:#}"), false);
+            return self.fail(Notice::of("readalong-error-seek", e), false);
         }
         self.state = State::Playing;
         self.position = Some(start);
@@ -375,7 +375,7 @@ impl Coordinator {
         self.pending = Some(then);
         self.state = State::Stopping;
         if let Err(e) = self.player.stop() {
-            self.fail_after_stop(format!("unable to stop audio: {e:#}"));
+            self.fail_after_stop(Notice::of("readalong-error-stop", e));
         }
     }
 
@@ -383,14 +383,14 @@ impl Coordinator {
     fn finish_release(&mut self, player: &crate::platform::audio::Status) {
         match player.state {
             Player::Error => {
-                let why = player.error.clone().unwrap_or_else(|| "audio failed while stopping".into());
+                let why = player.error.clone().unwrap_or(Notice::new("readalong-error-stop-failed"));
                 return self.fail_after_stop(why);
             }
             Player::Idle => {}
             _ => return,
         }
         if let Err(e) = self.remove_resource() {
-            return self.fail_after_stop(format!("unable to remove stopped audio: {e:#}"));
+            return self.fail_after_stop(Notice::of("readalong-error-remove", e));
         }
         match self.pending.take() {
             Some(Then::Play(index)) => self.load(index, None),
@@ -409,7 +409,7 @@ impl Coordinator {
         Ok(())
     }
 
-    fn fail(&mut self, message: String, recoverable: bool) {
+    fn fail(&mut self, message: Notice, recoverable: bool) {
         let recoverable = recoverable || self.player.status().recoverable;
         if self.resource.is_some() {
             let _ = self.player.stop();
@@ -418,11 +418,11 @@ impl Coordinator {
     }
 
     /// A failure with the stop already sent.
-    fn fail_after_stop(&mut self, message: String) {
+    fn fail_after_stop(&mut self, message: Notice) {
         self.end_in_error(message, false);
     }
 
-    fn end_in_error(&mut self, mut message: String, recoverable: bool) {
+    fn end_in_error(&mut self, message: Notice, recoverable: bool) {
         self.pending = None;
         self.clip = None;
         self.releasing = false;
@@ -430,7 +430,7 @@ impl Coordinator {
         if self.resource.is_some() {
             if self.player.status().state == Player::Idle {
                 if let Err(e) = self.remove_resource() {
-                    message = format!("{message}; cleanup failed: {e:#}");
+                    log::warn!("read-along: cleanup failed: {e:#}");
                     clean = false;
                 }
             } else {

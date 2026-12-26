@@ -3,6 +3,7 @@
 //! bar it folds into the page's bottom bar, or to a short line on the edge
 //! when that bar is off.
 
+use super::narration_prompt::notice_text;
 use crate::geom::{Point, Rect};
 use crate::gfx::{HAlign, Icon, Weight};
 use crate::i18n::L10n;
@@ -92,7 +93,7 @@ pub(super) fn status_lines(view: &View, l10n: L10n) -> [String; 2] {
     first += " · ";
     first += &l10n.fmt("readalong-chapter", &[("chapter", chapter.into()), ("count", count.into())]);
     let second = match (&status.error, status.state) {
-        (Some(error), State::Error | State::Idle) => error.clone(),
+        (Some(error), State::Error | State::Idle) => notice_text(error, l10n),
         _ => l10n.fmt(
             "readalong-times",
             &[
@@ -392,6 +393,7 @@ impl NarrationBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::audio::Notice;
     use crate::readalong::timeline::BookProgress;
 
     #[test]
@@ -422,7 +424,8 @@ mod tests {
         assert_eq!(status_lines(&view, l10n)[0], "Paused · browsing · 1.5× · Narrated chapter 3/12");
         assert_eq!(compact(&view, l10n).0, Icon::Pause);
 
-        view.status = Status { state: State::Error, error: Some("the player failed".into()), ..Status::default() };
+        let error = Some(Notice::with("readalong-error-other", "the player failed"));
+        view.status = Status { state: State::Error, error, ..Status::default() };
         assert_eq!(status_lines(&view, l10n), ["Unavailable · Narrated chapter —/0", "the player failed"]);
     }
 }

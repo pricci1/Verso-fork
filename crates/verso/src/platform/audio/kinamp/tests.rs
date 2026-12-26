@@ -426,7 +426,7 @@ fn other_audio_or_no_bluetooth_is_refused_before_anything_is_sent() {
     rig.sent();
 
     let track = rig.track("a.mp3", 100.0);
-    assert!(rig.player.open(&track, 0.0, false, 1.0).unwrap_err().to_string().contains("other audio"));
+    assert_eq!(Notice::other(rig.player.open(&track, 0.0, false, 1.0).unwrap_err()), BUSY);
     let status = rig.player.status();
     assert_eq!((status.state, status.recoverable), (State::Error, true));
     rig.player.stop().unwrap();
@@ -438,7 +438,7 @@ fn other_audio_or_no_bluetooth_is_refused_before_anything_is_sent() {
     rig.published(Daemon::Stopped);
     rig.sent();
     rig.bluetooth.store(false, Ordering::SeqCst);
-    assert!(rig.player.open(&track, 0.0, false, 1.0).unwrap_err().to_string().contains("Bluetooth"));
+    assert_eq!(Notice::other(rig.player.open(&track, 0.0, false, 1.0).unwrap_err()), NO_BLUETOOTH);
     assert!(rig.player.status().recoverable);
     rig.expect(&[]);
     assert_eq!(rig.playlists(), 1, "only theirs");
@@ -455,7 +455,7 @@ fn a_daemon_stuck_on_a_track_it_cant_decode_is_freed_and_releases_it() {
     rig.player.open(&track, 12.0, false, 1.0).unwrap();
     let status = rig.until("the timeout", |s| s.state == State::Error);
     assert!(!status.recoverable);
-    assert_eq!(status.error.as_deref(), Some(NO_AUDIO));
+    assert_eq!(status.error, Some(NO_AUDIO));
     // Freed at once: it holds nothing and hears others again.
     rig.expect(&["load", "strategy 0", "index 0", "seek 12", "stop"]);
     assert!(rig.player.close(), "the stop got through");
@@ -470,7 +470,7 @@ fn a_daemon_that_goes_or_falls_silent_ends_narration_and_may_keep_the_file() {
     rig.at(State::Playing, 0.0);
     rig.fake.kill();
     let status = rig.until("the daemon's end", |s| s.state == State::Error);
-    assert_eq!((status.error.as_deref(), status.recoverable), (Some(GONE), false));
+    assert_eq!((status.error, status.recoverable), (Some(GONE), false));
     assert!(rig.player.close());
 
     // Silent while playing, then silent to a `stop`.
@@ -485,7 +485,7 @@ fn a_daemon_that_goes_or_falls_silent_ends_narration_and_may_keep_the_file() {
         }
         let started = Instant::now();
         let status = rig.until("giving up", |s| s.state == State::Error);
-        assert_eq!((status.error.as_deref(), status.recoverable), (Some(SILENT), false), "stop: {stop}");
+        assert_eq!((status.error, status.recoverable), (Some(SILENT), false), "stop: {stop}");
         assert!(started.elapsed() >= Duration::from_millis(900), "a slow answer is waited for");
         let started = Instant::now();
         assert!(!rig.player.close());
@@ -543,7 +543,7 @@ fn a_daemon_another_client_takes_over_is_left_to_it() {
             rig.until("release", |s| s.state == State::Idle);
         } else {
             let status = rig.until("the takeover", |s| s.state == State::Error);
-            assert_eq!(status.error.as_deref(), Some(TAKEN), "{first}");
+            assert_eq!(status.error, Some(TAKEN), "{first}");
         }
         assert!(rig.player.close(), "their audio doesn't hold the file");
         rig.settle();
@@ -569,7 +569,7 @@ fn an_absent_daemon_is_started_recorded_and_quit_on_exit_only_when_idle() {
     let mut player = Kinamp::new(Setup { launch: Box::new(launch), ..setup(root, timeouts()) });
     let track = root.join("a.mp3");
     write(&track, "100");
-    let refused = player.open(&track, 0.0, false, 1.0).unwrap_err().to_string();
+    let refused = Notice::other(player.open(&track, 0.0, false, 1.0).unwrap_err());
     assert_eq!(refused, NOT_INSTALLED);
     assert!(player.status().recoverable);
     // Asking about speed starts nothing.
@@ -631,7 +631,7 @@ fn a_daemon_that_doesnt_come_up_is_reported_and_one_that_exists_is_not_replaced(
         loop {
             let status = player.status();
             if status.state == State::Error {
-                assert_eq!((status.error.as_deref(), status.recoverable), (Some(NOT_READY), true));
+                assert_eq!((status.error, status.recoverable), (Some(NOT_READY), true));
                 break;
             }
             assert!(Instant::now() < deadline);
@@ -665,7 +665,7 @@ fn only_a_dead_versos_own_track_in_the_same_daemon_is_taken_back() {
     let me = this_process();
     for (verso, daemon, audio) in [(me.as_str(), me.as_str(), &left), (dead, "1:0", &left), (dead, &me, &track)] {
         record(verso, daemon, audio);
-        let refused = rig.player.open(&track, 0.0, false, 1.0).unwrap_err().to_string();
+        let refused = Notice::other(rig.player.open(&track, 0.0, false, 1.0).unwrap_err());
         assert_eq!(refused, BUSY, "{verso} {daemon} {}", audio.display());
         rig.player.stop().unwrap();
     }

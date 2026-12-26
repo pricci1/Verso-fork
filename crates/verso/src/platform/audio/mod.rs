@@ -44,17 +44,61 @@ pub enum State {
     Error,
 }
 
+/// Why Read along failed, as the reader is told it: an `en.ftl` message, with
+/// the system's own words where there are any. Logs show the ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub id: &'static str,
+    pub detail: Option<String>,
+}
+
+impl Notice {
+    pub const fn new(id: &'static str) -> Self {
+        Self { id, detail: None }
+    }
+
+    /// A message that ends with `detail`.
+    pub fn with(id: &'static str, detail: impl Into<String>) -> Self {
+        Self { id, detail: Some(detail.into()) }
+    }
+
+    /// The notice `error` carries, else `id` with the error's text.
+    pub fn of(id: &'static str, error: anyhow::Error) -> Self {
+        match error.downcast_ref::<Self>() {
+            Some(notice) => notice.clone(),
+            None => Self::with(id, format!("{error:#}")),
+        }
+    }
+
+    /// A failure with no message of its own: its text is all there is.
+    pub fn other(error: anyhow::Error) -> Self {
+        Self::of("readalong-error-other", error)
+    }
+}
+
+impl std::fmt::Display for Notice {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(self.id)?;
+        match &self.detail {
+            Some(detail) => write!(f, ": {detail}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for Notice {}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub state: State,
     /// Seconds into the track; the player reports it late after a command.
     pub position: Option<f64>,
     pub duration: Option<f64>,
-    pub error: Option<String>,
+    pub error: Option<Notice>,
     /// The error left nothing claimed, so starting again may work.
     pub recoverable: bool,
     /// Why output stopped, while the player holds the track paused for it.
-    pub interrupted: Option<&'static str>,
+    pub interrupted: Option<Notice>,
 }
 
 /// One player session. Commands return once accepted; `status` shows when

@@ -105,7 +105,7 @@ fn the_end_of_a_file_frees_it_and_errors_are_reported() {
     let mut p = playing();
     p.receive(&json!({ "event": "end-file", "reason": "error", "file_error": "unrecognized file format" }));
     assert_eq!(p.status.state, State::Error);
-    assert!(p.status.error.unwrap().ends_with("unrecognized file format"));
+    assert!(p.status.error.unwrap().detail.unwrap().ends_with("unrecognized file format"));
 
     let mut p = playing();
     p.seek(3.0);

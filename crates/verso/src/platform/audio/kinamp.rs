@@ -37,7 +37,7 @@ mod tests;
 
 pub use service::{Install, quit_idle};
 
-use super::{Adapter, State, Status};
+use super::{Adapter, Notice, State, Status};
 use anyhow::{Context, Result, bail, ensure};
 use port::{Command, Port, State as Daemon};
 use std::cell::Cell;
@@ -45,17 +45,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const NOT_INSTALLED: &str =
-    "KinAMP isn't installed. Put it in the KinAMP folder on your Kindle, then press Start again.";
-const BUSY: &str = "KinAMP is playing other audio. Stop it, then press Start again.";
-const NO_BLUETOOTH: &str = "No Bluetooth audio device is connected. Connect one, then press Start again.";
-const NOT_READY: &str = "KinAMP didn't become ready. Check its installation, then press Start again.";
-const NO_AUDIO: &str = "KinAMP didn't start the audio. Stock KinAMP can't play Opus in MP4; the optional player can.";
-const GONE: &str = "KinAMP stopped running.";
-const SILENT: &str = "KinAMP stopped answering.";
-const TAKEN: &str = "Something else is using KinAMP.";
-const BLUETOOTH_OFF: &str = "Bluetooth is off. Narration is paused.";
-const AUDIO_STOPPED: &str = "The audio stopped. Press Play to carry on.";
+const NOT_INSTALLED: Notice = Notice::new("readalong-error-not-installed");
+const START_FAILED: Notice = Notice::new("readalong-error-start-failed");
+const BUSY: Notice = Notice::new("readalong-error-busy");
+const NO_BLUETOOTH: Notice = Notice::new("readalong-error-no-bluetooth");
+const NOT_READY: Notice = Notice::new("readalong-error-not-ready");
+const NO_AUDIO: Notice = Notice::new("readalong-error-no-audio");
+const GONE: Notice = Notice::new("readalong-error-gone");
+const SILENT: Notice = Notice::new("readalong-error-silent");
+const TAKEN: Notice = Notice::new("readalong-error-taken");
+const BLUETOOTH_OFF: Notice = Notice::new("readalong-error-bluetooth-off");
+const AUDIO_STOPPED: Notice = Notice::new("readalong-error-audio-stopped");
 
 /// A command whose effect isn't seen after this long is taken as lost.
 const ANSWER: Duration = Duration::from_secs(2);
@@ -188,7 +188,7 @@ struct Track {
     asked: Option<(bool, Instant)>,
     checked_output: Instant,
     /// Why output stopped: held paused until resumed.
-    interrupted: Option<&'static str>,
+    interrupted: Option<Notice>,
     /// Where output was last lost with the radio on.
     lost: Option<f64>,
 }
@@ -220,7 +220,7 @@ fn last_second(duration: Option<f64>) -> f64 {
 
 /// Why a track failed.
 enum Fault {
-    Error(String),
+    Error(Notice),
     /// No audio and perhaps no more commands either.
     Silent,
     /// Another client has the daemon, so the track is free.
@@ -229,7 +229,7 @@ enum Fault {
 
 impl From<anyhow::Error> for Fault {
     fn from(error: anyhow::Error) -> Self {
-        Self::Error(format!("{error:#}"))
+        Self::Error(Notice::other(error))
     }
 }
 
@@ -238,7 +238,7 @@ pub struct Kinamp {
     port: Port,
     track: Option<Track>,
     /// The message, and whether starting again may work.
-    failure: Option<(String, bool)>,
+    failure: Option<(Notice, bool)>,
     speed: f64,
     /// Whether the last track heard could change speed.
     supported: Option<bool>,
@@ -271,8 +271,8 @@ impl Kinamp {
         }
         ensure!(!self.bluetooth_off(), NO_BLUETOOTH);
         if !running && service::process_id(&self.setup.proc).is_none() {
-            let install = Install::find(&self.setup.dirs, &self.setup.root).context(NOT_INSTALLED)?;
-            (self.setup.launch)(&install, runtime).context("Couldn't start KinAMP.")?;
+            let install = Install::find(&self.setup.dirs, &self.setup.root).ok_or(NOT_INSTALLED)?;
+            (self.setup.launch)(&install, runtime).context(START_FAILED)?;
             // There was none before, so this is the one just started. Its name
             // can lag its launch by a moment.
             let found = (0..20).find_map(|_| {
@@ -326,12 +326,12 @@ impl Kinamp {
             Ok(false) => self.forget(track),
             Err(Fault::Error(message)) => self.fail(track, message),
             Err(Fault::Silent) => {
-                self.fail(track, NO_AUDIO.into());
+                self.fail(track, NO_AUDIO);
                 self.wait_release();
             }
             Err(Fault::Taken) => {
                 log::warn!("read-along: {TAKEN}");
-                self.failure = Some((TAKEN.into(), false));
+                self.failure = Some((TAKEN, false));
                 self.forget(track);
             }
         }
@@ -368,7 +368,7 @@ impl Kinamp {
                 }
                 // A daemon that has stopped answering may still hold the file.
                 if self.failure.is_none() && track.since.elapsed() > self.setup.timeouts.load {
-                    return Err(Fault::Error(SILENT.into()));
+                    return Err(Fault::Error(SILENT));
                 }
                 // What `stop` published may look like what was there
                 // (`port::Token`), so ask until something new shows.
@@ -378,13 +378,13 @@ impl Kinamp {
             Phase::Ended => return Ok(true),
             Phase::Starting if self.port.running() => (track.phase, track.since) = (Phase::Claiming, Instant::now()),
             Phase::Starting if track.since.elapsed() > self.setup.timeouts.start => {
-                return Err(Fault::Error(NOT_READY.into()));
+                return Err(Fault::Error(NOT_READY));
             }
             Phase::Starting => return Ok(true),
             _ => {}
         }
         if !self.port.running() {
-            return Err(Fault::Error(GONE.into()));
+            return Err(Fault::Error(GONE));
         }
         // Publishes now, for the next read if not this one.
         self.port.send(&[Command::Status])?;
@@ -414,10 +414,10 @@ impl Kinamp {
         }
         let waited = track.since.elapsed();
         match track.phase {
-            Phase::Claiming if waited > self.setup.timeouts.claim => return Err(Fault::Error(NOT_READY.into())),
+            Phase::Claiming if waited > self.setup.timeouts.claim => return Err(Fault::Error(NOT_READY)),
             Phase::Loading if waited > self.setup.timeouts.load => return Err(Fault::Silent),
             Phase::Active if track.unanswered.is_some_and(|at| at.elapsed() > self.setup.timeouts.load) => {
-                return Err(Fault::Error(SILENT.into()));
+                return Err(Fault::Error(SILENT));
             }
             Phase::Active => {
                 self.reconcile(track)?;
@@ -435,7 +435,7 @@ impl Kinamp {
         let orphan = service::orphan(runtime, status);
         if status.state != Daemon::Stopped {
             if !orphan {
-                return Err(Fault::Error(BUSY.into()));
+                return Err(Fault::Error(BUSY));
             }
             if !std::mem::replace(&mut track.stopped_orphan, true) {
                 self.port.send(&[Command::Stop, Command::Status])?;
@@ -449,7 +449,7 @@ impl Kinamp {
         let name = format!("verso-{}-{}.m3u", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let playlist = runtime.join(name);
         std::fs::write(&playlist, format!("{}\n", track.audio.display()))
-            .map_err(|e| Fault::Error(format!("couldn't write the playlist: {e}")))?;
+            .map_err(|e| Fault::Error(Notice::with("readalong-error-playlist", e.to_string())))?;
         track.playlist = Some(playlist.clone());
         service::claim(runtime, status, &track.audio, &playlist)?;
         track.capable = status.speed_capable;
@@ -647,7 +647,7 @@ impl Kinamp {
         }
     }
 
-    fn fail(&mut self, mut track: Track, message: String) {
+    fn fail(&mut self, mut track: Track, message: Notice) {
         log::warn!("read-along: {message}");
         if track.claimed {
             self.failure = Some((message, false));
@@ -662,9 +662,9 @@ impl Kinamp {
     }
 
     fn report(&self) -> Status {
-        let failed = |message: &str, recoverable| Status {
+        let failed = |message: &Notice, recoverable| Status {
             state: State::Error,
-            error: Some(message.into()),
+            error: Some(message.clone()),
             recoverable,
             ..Status::default()
         };
@@ -685,7 +685,7 @@ impl Kinamp {
             position: Some(track.position),
             // Where it is wrong, seeks and the bar go by the narration's.
             duration: track.duration.and(length(track)),
-            interrupted: track.interrupted,
+            interrupted: track.interrupted.clone(),
             ..Status::default()
         }
     }
@@ -695,11 +695,15 @@ impl Adapter for Kinamp {
     fn open(&mut self, path: &Path, position: f64, paused: bool, speed: f64) -> Result<()> {
         ensure!(self.track.is_none(), "a track is still open");
         if let Some((message, false)) = &self.failure {
-            bail!("{message}");
+            return Err(message.clone().into());
         }
         (self.failure, self.speed) = (None, speed);
         self.prepare(path, position, paused).inspect_err(|e| {
-            let message = e.to_string();
+            log::warn!("read-along: {e:#}");
+            let message = match e.downcast_ref::<Notice>() {
+                Some(notice) => notice.clone(),
+                None => Notice::with("readalong-error-other", format!("{e:#}")),
+            };
             match self.track.take() {
                 Some(track) => self.fail(track, message),
                 None => self.failure = Some((message, true)),
@@ -730,7 +734,7 @@ impl Adapter for Kinamp {
         match result {
             Err(Fault::Error(message)) => {
                 self.track = Some(track);
-                bail!(message)
+                Err(message.into())
             }
             _ => {
                 self.track = Some(track);

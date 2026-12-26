@@ -19,7 +19,7 @@
 //! the mark first and draws it with the new page.
 
 use super::narration_bar::{self, BarEvent, BarState, NarrationBar, View};
-use super::narration_prompt::NarrationPrompt;
+use super::narration_prompt::{NarrationPrompt, notice_text};
 use super::{EventCx, Overlay, Reader};
 use crate::document::thread::{Command, Passage, ReadAlongQuery, ReadAlongResult};
 use crate::document::{TextLine, TextRange};
@@ -182,16 +182,17 @@ impl Reader {
         let status = self.narration.update.status.clone();
         if status.errors != self.narration.book.errors {
             self.narration.book.errors = status.errors;
-            if let Some(error) = &status.error {
+            if let Some(notice) = &status.error {
+                let error = notice_text(notice, cx.l10n);
                 let failed = matches!(status.state, State::Error | State::Idle);
                 // Something already open over the page stays.
                 if failed && matches!(self.overlay, Overlay::None) {
                     let over = status.state == State::Error;
-                    let prompt = NarrationPrompt::new(cx.theme, self.screen, error, over, cx.l10n);
+                    let prompt = NarrationPrompt::new(cx.theme, self.screen, &error, over, cx.l10n);
                     self.overlay = Overlay::Narration(Box::new(prompt));
                     cx.redraw();
                 } else {
-                    cx.toast(error.clone(), None);
+                    cx.toast(error, None);
                 }
             }
         }

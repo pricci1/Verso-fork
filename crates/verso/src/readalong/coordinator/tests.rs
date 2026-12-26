@@ -1,7 +1,7 @@
 //! Ported from KOReadalong's `spec/playbackcoordinator_spec.lua`.
 
 use super::*;
-use crate::platform::audio::Status as PlayerStatus;
+use crate::platform::audio::{Notice, Status as PlayerStatus};
 use crate::readalong::overlays::Clip;
 use crate::readalong::timeline::Timeline;
 use std::cell::RefCell;
@@ -107,7 +107,7 @@ impl Files for Fake {
     fn extract(&mut self, audio_path: &str) -> Result<PathBuf, Failure> {
         let mut deck = self.0.borrow_mut();
         if let Some(recoverable) = deck.fail_extract {
-            return Err(Failure { message: "read failed".into(), recoverable });
+            return Err(Failure { message: Notice::with("readalong-error-extract", "read failed"), recoverable });
         }
         deck.files.push(audio_path.into());
         Ok(audio_path.into())
@@ -329,14 +329,14 @@ fn stop_releases_the_file_and_close_removes_everything() {
 #[test]
 fn lost_output_pauses_narration_until_resumed() {
     let (mut c, fake) = playing();
-    fake.0.borrow_mut().status.interrupted = Some("Bluetooth is off. Narration is paused.");
+    fake.0.borrow_mut().status.interrupted = Some(Notice::new("readalong-error-bluetooth-off"));
     fake.set(Player::Paused);
     fake.at(2.5);
     c.poll();
     c.poll();
     let status = c.status();
     assert_eq!((status.state, status.clip, status.errors), (State::Paused, Some(1), 1));
-    assert_eq!(status.error.as_deref(), Some("Bluetooth is off. Narration is paused."));
+    assert_eq!(status.error, Some(Notice::new("readalong-error-bluetooth-off")));
     // Still off: paused again, and said again.
     c.resume();
     c.poll();
@@ -351,13 +351,13 @@ fn lost_output_pauses_narration_until_resumed() {
     fake.set(Player::Ended);
     c.poll();
     c.poll();
-    fake.0.borrow_mut().status.interrupted = Some("The audio stopped. Press Play to carry on.");
+    fake.0.borrow_mut().status.interrupted = Some(Notice::new("readalong-error-audio-stopped"));
     fake.0.borrow_mut().status.duration = Some(10.0);
     fake.set(Player::Paused);
     c.poll();
     let status = c.status();
     assert_eq!((status.state, status.clip, status.errors), (State::Paused, Some(3), 3));
-    assert_eq!(status.error.as_deref(), Some("The audio stopped. Press Play to carry on."));
+    assert_eq!(status.error, Some(Notice::new("readalong-error-audio-stopped")));
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn an_error_keeps_the_file_until_the_player_lets_go_and_ends_narration() {
     c.pause();
     let status = c.status();
     assert_eq!((status.state, status.clip, status.errors), (State::Error, None, 1));
-    assert!(status.error.unwrap().contains("pause failed"));
+    assert!(status.error.unwrap().detail.unwrap().contains("pause failed"));
     c.poll();
     assert_eq!(fake.files(), ["a"]);
     fake.set(Player::Idle);
@@ -380,10 +380,10 @@ fn an_error_keeps_the_file_until_the_player_lets_go_and_ends_narration() {
     assert_eq!(c.status().state, State::Error);
 
     let (mut c, fake) = playing();
-    fake.0.borrow_mut().status.error = Some("decoder disconnected".into());
+    fake.0.borrow_mut().status.error = Some(Notice::with("readalong-error-other", "decoder disconnected"));
     fake.set(Player::Error);
     c.poll();
-    assert_eq!(c.status().error.as_deref(), Some("decoder disconnected"));
+    assert_eq!(c.status().error, Some(Notice::with("readalong-error-other", "decoder disconnected")));
     assert_eq!(c.status().state, State::Error);
 }
 
@@ -403,7 +403,7 @@ fn only_an_error_that_claimed_nothing_returns_to_idle() {
         fake.0.borrow_mut().fail_extract = Some(recoverable);
         c.start(0).unwrap();
         assert_eq!(c.status().state, expected);
-        assert!(c.status().error.unwrap().contains("read failed"));
+        assert!(c.status().error.unwrap().detail.unwrap().contains("read failed"));
     }
 }
 
@@ -415,6 +415,6 @@ fn a_file_that_cannot_be_removed_stops_the_handoff() {
     c.poll();
     c.poll();
     assert_eq!(c.status().state, State::Error);
-    assert!(c.status().error.unwrap().contains("remove failed"));
+    assert!(c.status().error.unwrap().detail.unwrap().contains("remove failed"));
     assert_eq!(fake.take_log(), ["stop"], "the next file isn't opened");
 }

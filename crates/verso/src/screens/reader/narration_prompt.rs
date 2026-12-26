@@ -5,6 +5,7 @@
 use crate::geom::Rect;
 use crate::gfx::HAlign;
 use crate::i18n::L10n;
+use crate::platform::audio::Notice;
 use crate::screens::update::sheet;
 use crate::ui::gesture::Gesture;
 use crate::ui::theme::Theme;
@@ -62,6 +63,14 @@ impl NarrationPrompt {
     }
 }
 
+/// `notice` in the interface language.
+pub(super) fn notice_text(notice: &Notice, l10n: L10n) -> String {
+    match &notice.detail {
+        Some(detail) => l10n.fmt(notice.id, &[("detail", detail.as_str().into())]),
+        None => l10n.t(notice.id).into_owned(),
+    }
+}
+
 /// The longest messages, for `screens/fit_tests.rs`.
 #[cfg(test)]
 pub(super) fn fit_samples(
@@ -70,14 +79,10 @@ pub(super) fn fit_samples(
     text: &mut crate::gfx::TextRenderer,
     l10n: L10n,
 ) -> Vec<crate::ui::fit::Parts> {
-    let longest = [
-        "KinAMP didn't start the audio. Stock KinAMP can't play Opus in MP4; the optional player can.",
-        "KinAMP isn't installed. Put it in the KinAMP folder on your Kindle, then press Start again.",
-        "No Bluetooth audio device is connected. Connect one, then press Start again.",
-    ];
+    let longest = ["readalong-error-no-audio", "readalong-error-not-installed", "readalong-error-no-bluetooth"];
     longest
-        .map(|error| {
-            let p = NarrationPrompt::new(t, screen, error, true, l10n);
+        .map(|id| {
+            let p = NarrationPrompt::new(t, screen, &l10n.t(id), true, l10n);
             let needed = crate::ui::fit::text_h(text, &p.message, t.body, p.text.w);
             crate::ui::fit::Parts::new("NarrationPrompt", p.sheet.rect(), [p.ok.rect()]).body(p.text, needed)
         })

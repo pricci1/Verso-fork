@@ -3,7 +3,7 @@
 //! reads a track's length from its WAV header; anything else fails to start,
 //! like a track a player can't decode.
 
-use super::{Adapter, State, Status};
+use super::{Adapter, Notice, State, Status};
 use anyhow::{Context, Result, ensure};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -103,7 +103,8 @@ impl Adapter for Scripted {
 
     fn status(&mut self) -> Status {
         if let Some(error) = &self.error {
-            return Status { state: State::Error, error: Some(error.clone()), ..Status::default() };
+            let error = Some(Notice::with("readalong-error-other", error));
+            return Status { state: State::Error, error, ..Status::default() };
         }
         let now = self.now();
         let Some(track) = &mut self.track else { return Status::default() };

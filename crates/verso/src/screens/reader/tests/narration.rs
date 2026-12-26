@@ -5,6 +5,7 @@ use super::super::reading_mark::{dot_center, dot_radius, y_to_bp};
 use super::*;
 use crate::document::TextRange;
 use crate::document::thread::{Passage, ReadAlongQuery, ReadAlongResult};
+use crate::platform::audio::Notice;
 use crate::readalong::coordinator::{State, Status};
 use crate::readalong::crossing::Pages;
 use crate::readalong::overlays::{Clip, Overlays};
@@ -788,12 +789,12 @@ fn a_failed_start_explains_itself_over_the_bar() {
         Overlay::Narration(prompt) => prompt.message().to_owned(),
         _ => panic!("no prompt"),
     };
-    let fail = |book: &mut Book, state, error: &str| {
-        book.status.error = Some(error.into());
+    let fail = |book: &mut Book, state, error: Notice| {
+        book.status.error = Some(error);
         book.status.errors += 1;
         book.play(state, None, 0);
     };
-    fail(&mut book, State::Idle, "KinAMP is playing other audio. Stop it, then press Start again.");
+    fail(&mut book, State::Idle, Notice::new("readalong-error-busy"));
     assert_eq!(message(&book), "KinAMP is playing other audio. Stop it, then press Start again.");
     assert!(book.r.narration.book.bar.is_some(), "Start is still there");
     draw_reader(&mut book.r, &book.theme);
@@ -803,7 +804,7 @@ fn a_failed_start_explains_itself_over_the_bar() {
     assert!(matches!(book.r.overlay, Overlay::None));
 
     // Once claimed, only reopening helps.
-    fail(&mut book, State::Error, "unable to seek audio: broken");
-    assert_eq!(message(&book), "Unable to seek audio: broken. Reopen the book to try again.");
+    fail(&mut book, State::Error, Notice::with("readalong-error-seek", "broken"));
+    assert_eq!(message(&book), "Couldn’t move in the audio: broken. Reopen the book to try again.");
     remove_store("narration-prompt");
 }

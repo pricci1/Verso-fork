@@ -3094,6 +3094,34 @@ readalong-stopped = Read along stopped. Reopen the book to try again.
 readalong-nothing-here = No narration here
 # The sheet that says why narration couldn't start or stopped.
 readalong-reopen = Reopen the book to try again.
+# Why narration couldn't start or stopped: on a sheet, or briefly at the
+# bottom of the page. KinAMP is the audio player's name.
+readalong-error-not-installed = KinAMP isn’t installed. Put it in the KinAMP folder on your Kindle, then press Start again.
+readalong-error-start-failed = Couldn’t start KinAMP.
+readalong-error-busy = KinAMP is playing other audio. Stop it, then press Start again.
+readalong-error-no-bluetooth = No Bluetooth audio device is connected. Connect one, then press Start again.
+readalong-error-not-ready = KinAMP didn’t become ready. Check its installation, then press Start again.
+# Opus and MP4 are audio formats.
+readalong-error-no-audio = KinAMP didn’t start the audio. Stock KinAMP can’t play Opus in MP4; the optional player can.
+readalong-error-gone = KinAMP stopped running.
+readalong-error-silent = KinAMP stopped answering.
+readalong-error-taken = Something else is using KinAMP.
+readalong-error-bluetooth-off = Bluetooth is off. Narration is paused.
+readalong-error-audio-stopped = The audio stopped. Press Play to carry on.
+readalong-error-playback = Audio playback failed.
+readalong-error-ended-early = The audio ended before it became ready.
+readalong-error-stop-failed = The audio failed while stopping.
+readalong-error-no-space = Not enough free space for the narration audio.
+# $detail is the system's own description, in English.
+readalong-error-playlist = Couldn’t write the playlist: { $detail }
+readalong-error-extract = Couldn’t extract the audio: { $detail }
+readalong-error-speed = Couldn’t change the playback speed: { $detail }
+readalong-error-pause = Couldn’t pause the audio: { $detail }
+readalong-error-resume = Couldn’t resume the audio: { $detail }
+readalong-error-seek = Couldn’t move in the audio: { $detail }
+readalong-error-stop = Couldn’t stop the audio: { $detail }
+readalong-error-remove = Couldn’t remove the stopped audio: { $detail }
+readalong-error-other = { $detail }
 # Settings → Reading → Read along: the audio player that was found.
 readalong-player-looking = Player: looking…
 readalong-player-missing = Player: KinAMP isn’t installed.
