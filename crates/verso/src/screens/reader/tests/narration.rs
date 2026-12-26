@@ -367,6 +367,36 @@ fn follow_waits_for_an_open_menu_and_a_relayout_finds_the_passage_again() {
     assert_eq!(book.asked(), [Asked::Rects(6)]);
 }
 
+/// The margin bar's (x, top, height), one per bar.
+fn bars(book: &Book) -> Vec<(i32, i32, i32)> {
+    let page = book.r.shown.as_ref().unwrap();
+    book.r.narration_marks((page.generation, page.number)).iter().map(|r| (r.x, r.y, r.h)).collect()
+}
+
+#[test]
+fn the_margin_bar_sits_beside_each_page_of_a_spread_that_shows_the_passage() {
+    let mut book = Book::new("narration-spread");
+    book.r.columns = 2;
+    let side = book.r.page_geometry(book.theme.dpi).side;
+    // Two lines at the foot of the left page and one at the top of the right.
+    let lines = [(side, 700), (side + 10, 730), (300 + side, 40)];
+    book.narrate(0, 100);
+    book.play(State::Playing, Some(1), 0);
+    book.asked();
+    book.passage(0, &[]);
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(0)]);
+    let boxes = lines.map(|(x, y)| (Rect::new(x, y, 100, 20), None));
+    book.reply(ReadAlongResult::PassageRects(Some(boxes.to_vec())));
+    let got = bars(&book);
+    let [left, right] = <[_; 2]>::try_from(got.clone()).unwrap_or_else(|_| panic!("two bars: {got:?}"));
+    assert_eq!((left.1, left.2), (700, 50));
+    assert_eq!((right.1, right.2), (40, 20));
+    assert!(left.0 >= 0 && left.0 < side, "in the left page's margin: {got:?}");
+    assert!(right.0 >= 300 && right.0 < 300 + side, "in the right page's margin: {got:?}");
+    remove_store("narration-spread");
+}
+
 fn frame(r: &mut Reader, theme: &Theme) -> Vec<u8> {
     use crate::gfx::{Canvas, IconRenderer, TextRenderer};
     let (mut canvas, mut text, mut icons) = (Canvas::new(600, 800), TextRenderer::new(), IconRenderer::default());

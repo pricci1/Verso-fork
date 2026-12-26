@@ -4,6 +4,7 @@
 use super::*;
 
 pub(super) fn fragment_checks(engine: &CreEngine, layout: &Layout) {
+    two_page_checks(engine, layout);
     let book = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/chapter-transition.epub");
     let mut doc = engine.open(&book, layout, None).expect("open chapter transition fixture");
     let page = doc.current_page();
@@ -136,6 +137,42 @@ fn long_passage(engine: &CreEngine, layout: &Layout, path: &std::path::Path) {
     let after = crate::readalong::resolver::passage(&doc, &overlays, 1).unwrap();
     assert_eq!(crate::readalong::lookup::selected(&doc, &overlays, &after), Some(1));
     assert_eq!(crate::readalong::lookup::selected(&doc, &overlays, &range), Some(0));
+}
+
+/// Two pages per screen: a passage on the right page, and one running from
+/// the left page onto it, are on their screen, rectangles and page start
+/// included.
+fn two_page_checks(engine: &CreEngine, layout: &Layout) {
+    let landscape = Layout { width: 1200, height: 800, ..layout.clone() };
+    let two = PageLayout { two_pages: true, ..PageLayout::default() };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spread.epub");
+    let body: String = (0..60)
+        .map(|i| format!(r#"<p id="p{i}">Paragraph {i}: {}</p>"#, "river lantern harbour morning stone ".repeat(4)))
+        .collect();
+    write_sections_epub(&path, &[body]);
+    let typography = Typography::default();
+    let doc = engine.open_with_language(&path, "en", &landscape, Some((&typography, &two))).expect("open spread");
+    let gutter = 600;
+    let (mut right_only, mut across) = (0, 0);
+    for i in 0..60 {
+        let id = format!("p{i}");
+        let range = crate::readalong::resolver::resolve(&doc, &clip(0, &id), &[]).expect("a paragraph");
+        let screen = doc.position_page(&range.start).unwrap();
+        if doc.position_page(&range.end) != Some(screen) {
+            continue;
+        }
+        let top = doc.page_start(screen).unwrap();
+        assert_ne!(doc.compare_positions(&range.start, &top), Some(std::cmp::Ordering::Less), "p{i} before its screen");
+        let boxes = doc.passage_rects(screen, &range).unwrap();
+        assert!(!boxes.is_empty(), "p{i} is on screen {screen} but has no rectangles");
+        let left = boxes.iter().any(|(r, _)| r.x < gutter);
+        let right = boxes.iter().any(|(r, _)| r.x >= gutter);
+        right_only += usize::from(right && !left);
+        across += usize::from(right && left);
+    }
+    assert!(right_only > 0, "no paragraph on a right page");
+    assert!(across > 0, "no paragraph across the gutter");
 }
 
 fn clip(spine_index: usize, text_fragment: &str) -> crate::readalong::overlays::Clip {

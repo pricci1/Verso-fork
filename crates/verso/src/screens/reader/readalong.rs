@@ -25,12 +25,14 @@ use crate::document::thread::{Command, Passage, ReadAlongQuery, ReadAlongResult}
 use crate::document::{TextLine, TextRange};
 use crate::geom::Rect;
 use crate::library::format::BookFormat;
+use crate::page_layout::PageLayout;
 use crate::platform::RefreshMode;
 use crate::readalong::coordinator::{State, Status};
 use crate::readalong::overlays::{self, DeclaredOverlay, Overlays};
 use crate::readalong::place::{Change, Narration, Place, SPEEDS};
 use crate::readalong::worker::{Request, Session, Update};
 use crate::store::NarrationMark;
+use crate::ui::theme::Theme;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 
@@ -386,15 +388,7 @@ impl Reader {
     fn show_marks(&mut self, boxes: Boxes, cx: &mut EventCx) {
         let thickness = cx.theme.mm(0.2).max(1);
         let marks = match self.settings.narration_mark {
-            NarrationMark::MarginBar if !boxes.is_empty() => {
-                let side = self.page_geometry(cx.theme.dpi).side;
-                // Anchor to the margin, not the first glyph of an indented line.
-                let edge = boxes.iter().map(|(r, _)| r.x).min().unwrap_or(side).min(side);
-                let gap = cx.theme.mm(1.0).max(1).min(edge - thickness);
-                let top = boxes.iter().map(|(r, _)| r.y).min().unwrap();
-                let bottom = boxes.iter().map(|(r, _)| r.bottom()).max().unwrap();
-                if gap < 0 { Vec::new() } else { vec![Rect::new(edge - gap - thickness, top, thickness, bottom - top)] }
-            }
+            NarrationMark::MarginBar => self.margin_bars(&boxes, thickness, cx.theme),
             NarrationMark::Underline => boxes
                 .iter()
                 .filter_map(|(r, line)| crate::annotations::Style::Underline.line(*r, thickness, *line, true))
@@ -409,6 +403,33 @@ impl Reader {
             }
             self.narration.marks = marks;
         }
+    }
+
+    /// A bar in the margin beside the passage's lines, on each page of the
+    /// screen that shows some. None where the margin is too narrow to keep it
+    /// off the text.
+    fn margin_bars(&self, boxes: &Boxes, thickness: i32, t: &Theme) -> Vec<Rect> {
+        let side = self.page_geometry(t.dpi).side;
+        let width = self.screen.w;
+        // Where each page starts and ends, and where its text column starts.
+        let pages = if self.columns == 2 {
+            let half_gutter = PageLayout::two_page_gutter(side, self.font_px()) / 2;
+            vec![(0, width / 2, side), (width / 2, width, width / 2 + half_gutter)]
+        } else {
+            vec![(0, width, side)]
+        };
+        pages
+            .into_iter()
+            .filter_map(|(from, to, column)| {
+                let lines = boxes.iter().map(|(r, _)| r).filter(|r| (from..to).contains(&r.center().x));
+                let top = lines.clone().map(|r| r.y).min()?;
+                let bottom = lines.clone().map(|r| r.bottom()).max()?;
+                // Anchor to the margin, not the first glyph of an indented line.
+                let edge = lines.map(|r| r.x).min()?.min(column);
+                let gap = t.mm(1.0).max(1).min(edge - from - thickness);
+                (gap >= 0).then(|| Rect::new(edge - gap - thickness, top, thickness, bottom - top))
+            })
+            .collect()
     }
 
     /// The marks to draw over the page `(generation, number)`.

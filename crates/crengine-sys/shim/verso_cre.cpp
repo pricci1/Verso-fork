@@ -2450,9 +2450,50 @@ int verso_cre_page_start(VersoCreDoc *doc, int page, char *buf, int len) {
     GUARD(-1, {
         LVDocView *v = doc->view;
         if (!doc->partial_anchor.isNull() || page < 0 || page >= v->getPageCount()) return -1;
-        auto visible = v->getPageDocumentRange(v->getInternalPageNumber(page));
+        auto visible = screen_range(v, page);
         return visible.isNull() ? -1 : copy_utf8(visible->getStart().toStringV2(), buf, len);
     })
+}
+
+// The part of `a`..`b` on internal page `internal`, in screen coordinates.
+static void passage_on_page(LVDocView *v, int internal, ldomXPointerEx a, ldomXPointerEx b,
+                            std::vector<VersoCreRect> &rects, std::vector<VersoCreLine> &lines) {
+    auto visible = v->getPageDocumentRange(internal);
+    if (visible.isNull()) return;
+    if (a.compare(visible->getStart()) < 0) a = visible->getStart();
+    if (b.compare(visible->getEnd()) > 0) b = visible->getEnd();
+    if (a.compare(b) >= 0) return;
+
+    // docToWindowPoint's transform, for this page rather than the one shown.
+    lvRect frame;
+    v->getPageRectangle(internal, frame);
+    const int top = v->getPageStartY(internal);
+    const int bottom = top + v->getPageHeight(internal);
+    const int dx = frame.left + v->getPageMargins().left;
+    const int dy = v->getPageHeaderHeight() + v->getPageMargins().top - top;
+    // As a selection is, a line hanging into the bottom margin is marked only
+    // down to the margin, not over the footer.
+    const int floor = v->getDocument()->getDocFlag(DOC_FLAG_VERSO_TEXT_TO_FOOTER)
+        ? v->GetHeight() - v->getPageMargins().bottom : INT_MAX;
+    ldomXRange range(a, b);
+    LVArray<lvRect> raw;
+    range.getSegmentRects(raw);
+    std::vector<lvRect> kept;
+    for (int i = 0; i < raw.length(); ++i) {
+        const auto &r = raw[i];
+        if (r.top >= top && r.bottom <= bottom && r.right > r.left && r.bottom > r.top && r.top + dy < floor)
+            kept.push_back(r);
+    }
+    if (kept.empty()) return;
+    std::vector<VersoCreLine> text_lines;
+    segment_lines(range, kept, text_lines);
+    for (size_t i = 0; i < kept.size(); ++i) {
+        const auto &r = kept[i];
+        rects.push_back({r.left + dx, r.top + dy, r.right + dx, std::min(r.bottom + dy, floor)});
+        VersoCreLine line = text_lines[i];
+        line.baseline = line.baseline >= top && line.baseline < bottom ? line.baseline + dy : -1;
+        lines.push_back(line);
+    }
 }
 
 int verso_cre_passage_rects(VersoCreDoc *doc, int page, const char *start, const char *end,
@@ -2463,44 +2504,17 @@ int verso_cre_passage_rects(VersoCreDoc *doc, int page, const char *start, const
         auto a = readalong_pointer(doc, start);
         auto b = readalong_pointer(doc, end);
         if (a.isNull() || b.isNull() || a.compare(b) >= 0) return -1;
-        const int internal = v->getInternalPageNumber(page);
-        auto visible = v->getPageDocumentRange(internal);
-        if (visible.isNull()) return 0;
-        if (a.compare(visible->getStart()) < 0) a = visible->getStart();
-        if (b.compare(visible->getEnd()) > 0) b = visible->getEnd();
-        if (a.compare(b) >= 0) return 0;
-
-        // The single-page docToWindowPoint transform, for the requested
-        // page's bounds rather than the view's current page.
-        lvRect frame;
-        v->getPageRectangle(internal, frame);
-        const int top = v->getPageStartY(internal);
-        const int bottom = top + v->getPageHeight(internal);
-        const int dx = frame.left + v->getPageMargins().left;
-        const int dy = v->getPageHeaderHeight() + v->getPageMargins().top - top;
-        ldomXRange range(a, b);
-        LVArray<lvRect> raw;
-        range.getSegmentRects(raw);
-        std::vector<lvRect> kept;
-        for (int i = 0; i < raw.length(); ++i) {
-            const auto &r = raw[i];
-            if (r.top >= top && r.bottom <= bottom && r.right > r.left && r.bottom > r.top)
-                kept.push_back(r);
-        }
-        const int count = (int)kept.size();
-        if (rects && lines && capacity >= count && count) {
-            std::vector<VersoCreLine> text_lines;
-            segment_lines(range, kept, text_lines);
-            for (int i = 0; i < count; ++i) {
-                const auto &r = kept[i];
-                rects[i].left = r.left + dx;
-                rects[i].top = r.top + dy;
-                rects[i].right = r.right + dx;
-                rects[i].bottom = r.bottom + dy;
-                lines[i] = text_lines[i];
-                const int baseline = lines[i].baseline;
-                lines[i].baseline = baseline >= top && baseline < bottom ? baseline + dy : -1;
-            }
+        // A screen of two pages shows the passage on either or both.
+        const int left = v->getInternalPageNumber(page);
+        std::vector<VersoCreRect> found;
+        std::vector<VersoCreLine> found_lines;
+        passage_on_page(v, left, a, b, found, found_lines);
+        if (two_pages_visible(v) && left + 1 < v->getPageCount(true))
+            passage_on_page(v, left + 1, a, b, found, found_lines);
+        const int count = (int)found.size();
+        if (rects && lines && capacity >= count) {
+            std::copy(found.begin(), found.end(), rects);
+            std::copy(found_lines.begin(), found_lines.end(), lines);
         }
         return count;
     })
