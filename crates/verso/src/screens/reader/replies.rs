@@ -450,10 +450,10 @@ impl Reader {
             _ => Turn::Jump,
         };
         self.stats_turn = turn;
-        self.narration_turns_to(page.generation, page.number);
+        let carried = self.narration_turns_to(page.generation, page.number);
         // Sent once the page is on screen; a page displayed before then
         // replaces it.
-        self.page_status = (turn == Turn::Forward).then_some(paging::PageStatus::TurnedForward);
+        self.page_status = (turn == Turn::Forward || carried).then_some(paging::PageStatus::TurnedForward);
         if let Some(sample) = self.bars.sampler.shown(cx.now, page.offset, turn) {
             self.bars.speed.add(sample);
             self.bars.global_speed.add(sample);

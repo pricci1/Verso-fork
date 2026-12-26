@@ -149,6 +149,7 @@ impl Reader {
             self.sync_annotated();
         }
         self.stop_reading();
+        self.save_narration();
         let position = self.flush_position();
         self.save_seed();
         settings.and(annotations).and(position)

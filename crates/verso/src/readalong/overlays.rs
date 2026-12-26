@@ -44,7 +44,6 @@ pub struct Clip {
 #[derive(Debug)]
 pub struct Overlays {
     pub timeline: Timeline,
-    #[allow(dead_code)] // The saved-place check will consume this in Phase 4.
     pub content_hash: [u8; 32],
     pub skipped_clips: usize,
 }

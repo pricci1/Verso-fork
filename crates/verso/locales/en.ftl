@@ -3058,6 +3058,14 @@ readalong-kw-mark = margin bar, underline, highlight
 readalong-seek-back = −15 s
 readalong-seek-forward = +15 s
 readalong-start-here = Start here
+# Continue from the saved listening place.
+readalong-resume = Resume
+# Play the narration from the beginning of the book.
+readalong-start-over = Start over
+# Playback speed: slower, normal and faster.
+readalong-slower = −0.1×
+readalong-normal-speed = Reset
+readalong-faster = +0.1×
 readalong-play = Play
 readalong-pause = Pause
 readalong-follow-on = Follow on

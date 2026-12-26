@@ -128,6 +128,9 @@ pub struct BookState {
     /// A malformed value reads as none rather than failing the whole file.
     #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_mark")]
     pub reading_mark: Option<ReadingMark>,
+    /// Read along's saved listening place and speed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readalong: Option<crate::readalong::place::Narration>,
 }
 /// Which side margin holds a temporary reading mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
