@@ -302,6 +302,9 @@ impl Daemon {
                     if line != "status" {
                         player.shared.log.lock().unwrap().push(line.into());
                     }
+                    // A track that ran out has stopped before anything is
+                    // answered, or a `status` could still report it playing.
+                    player.end_of_stream();
                     player.command(line);
                 }
                 player.lose_output();

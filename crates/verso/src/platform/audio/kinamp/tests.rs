@@ -239,9 +239,10 @@ fn the_speed_fork_resumes_with_play_only_where_it_changes_speed() {
     rig.expect(&["load", "strategy 0", "speed 1", "index 0", "pause"]);
     rig.player.set_paused(false).unwrap();
     rig.at(State::Playing, 5.0);
+    // The seek back follows `play`: the clock mustn't move before it lands.
+    rig.expect(&["play", "seek 5"]);
     rig.fake.advance(1.0);
     rig.at(State::Playing, 6.0);
-    rig.expect(&["play", "seek 5"]);
 }
 
 #[test]
