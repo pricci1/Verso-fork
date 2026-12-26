@@ -536,6 +536,9 @@ impl Screen for Reader {
         self.track_reading(Moment::now());
         self.sync_presented(Instant::now());
     }
+    fn on_covered_background(&mut self) {
+        self.keep_narration_place();
+    }
     #[cfg(all(feature = "desktop", debug_assertions))]
     fn audio_played(&mut self, _cx: &mut EventCx) {
         self.narration_request(crate::readalong::worker::Request::Poll);

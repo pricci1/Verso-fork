@@ -1091,6 +1091,9 @@ impl App {
             screen.on_background(cx);
             Action::None
         });
+        if let Some((_, covered)) = self.stack.split_last_mut() {
+            covered.iter_mut().for_each(|screen| screen.on_covered_background());
+        }
         self.finish_dark_wait_if_ready();
     }
     /// The headless script's `--play`.

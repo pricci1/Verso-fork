@@ -555,6 +555,53 @@ fn a_confirmed_place_is_saved_paused_when_due_and_at_barriers() {
     remove_store("narration-place");
 }
 
+/// With Settings or another screen over the book, the reader hears nothing
+/// from playback or `verso-book` while narration goes on.
+#[test]
+fn sleep_and_exit_save_where_the_player_is_while_the_reader_is_covered() {
+    for quit in [false, true] {
+        for ended in [false, true] {
+            remove_store("narration-covered");
+            let mut book = Book::new("narration-covered");
+            book.status.position = Some(0.25);
+            book.narrate(0, 100);
+            assert_eq!(book.place(), Some((0, 0.25)));
+            book.r.set_covered(true);
+            book.status.state = if ended { State::Ended } else { State::Playing };
+            book.status.clip = (!ended).then_some(2);
+            book.status.position = (!ended).then_some(3.0);
+            book.r.narration.book.session.as_ref().unwrap().set_current(book.update());
+            // Heard there, the place is kept up as playback goes.
+            book.status.position = (!ended).then_some(3.5);
+            book.period = 1;
+            book.updates.send(book.update()).unwrap();
+            book.r.on_covered_background();
+            assert_eq!(book.place(), (!ended).then_some((2, 3.5)), "ended {ended}");
+            book.status.position = (!ended).then_some(3.75);
+            book.r.narration.book.session.as_ref().unwrap().set_current(book.update());
+            if quit {
+                book.r.on_quit().unwrap();
+            } else {
+                book.r.on_sleep();
+            }
+            assert_eq!(book.place(), (!ended).then_some((2, 3.75)), "quit {quit}, ended {ended}");
+            // The place has no text, and Resume takes it as it is.
+            if !ended {
+                book.r.set_covered(false);
+                book.bar_open();
+                book.play(State::Idle, None, 0);
+                book.asked();
+                book.bar(BarEvent::Resume);
+                assert_eq!(book.asked(), [Asked::Passage(2)]);
+                book.passage(0, &[]);
+                book.report();
+                assert!(matches!(book.sent.last(), Some(Request::ResumeAt(2, t)) if *t == 3.75), "{:?}", book.sent);
+            }
+            remove_store("narration-covered");
+        }
+    }
+}
+
 #[test]
 fn stop_start_over_and_the_end_clear_the_place_and_keep_the_speed() {
     remove_store("narration-clear");

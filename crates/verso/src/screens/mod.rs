@@ -340,6 +340,9 @@ pub trait Screen {
     /// A worker has new results. Request `cx.redraw()` only for visual changes;
     /// consuming cache-only or stale results does not invalidate the screen.
     fn on_background(&mut self, _cx: &mut EventCx) {}
+    /// `on_background` for a screen under another: only what mustn't wait
+    /// until it is back on top.
+    fn on_covered_background(&mut self) {}
     /// Called after pixels reach the platform, before waiting for input.
     fn after_present(&mut self) {}
     /// True once after a frame that showed a page turn (for the exit

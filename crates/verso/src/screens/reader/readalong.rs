@@ -11,7 +11,9 @@
 //! known: a playback position inside the clip of a passage `verso-book` has
 //! read. It goes to the position writer at once when paused, else once per
 //! `SAVE_EVERY` period of playback, and at sleep, close and quit with the
-//! player's position now.
+//! player's position now. Under another screen the reader hears nothing from
+//! `verso-book`, so there, and on leaving, a passage it hasn't read saves
+//! without XPointers.
 //!
 //! Narration geometry is keyed to the presented page and never enters the
 //! page cache or the annotation store. A passage keeps its mark until the
@@ -22,7 +24,7 @@ use super::narration_bar::{self, BarEvent, BarState, NarrationBar, View};
 use super::narration_prompt::{NarrationPrompt, notice_text};
 use super::{EventCx, Overlay, Reader};
 use crate::document::thread::{Command, Passage, ReadAlongQuery, ReadAlongResult};
-use crate::document::{TextLine, TextRange};
+use crate::document::{Position, TextLine, TextRange};
 use crate::geom::Rect;
 use crate::library::format::BookFormat;
 use crate::page_layout::PageLayout;
@@ -203,11 +205,9 @@ impl Reader {
             self.narration.follow_to = None;
             self.narration.in_step = None;
         }
-        match status.state {
-            State::Ended if self.narration.update.done >= self.narration.floor => self.clear_place(),
-            // The saved place stays as it was.
-            State::Error => self.narration.confirmed = None,
-            _ => {}
+        // The saved place stays as it was.
+        if status.state == State::Error {
+            self.narration.confirmed = None;
         }
         let active = self
             .narration
@@ -220,10 +220,8 @@ impl Reader {
         if self.narration.located.as_ref().is_some_and(|l| Some(l.passage) != active || l.generation != generation) {
             self.narration.located = None;
         }
-        self.confirm_place(&self.narration.update.clone());
-        if status.state == State::Paused || self.narration.written != Some(self.narration.update.period) {
-            self.write_place();
-        }
+        self.confirm_place(&self.narration.update.clone(), false);
+        self.write_due_place();
         let page = self.settled_page();
         if active.is_none() || page.is_some() && self.narration.marked != page {
             self.show_marks(Vec::new(), cx);
@@ -573,7 +571,10 @@ impl Reader {
 
     fn resume_from(&mut self, passage: Option<Passage>) {
         let Some(place) = self.narration.book.saved.clone() else { return };
-        if passage.is_some_and(|p| [p.range.start, p.range.end] == place.xpointers) {
+        // A place saved unread has no text to compare: the clips' hash and the
+        // passage still being there do.
+        let unread = <[Position; 2]>::default();
+        if passage.is_some_and(|p| place.xpointers == unread || [p.range.start, p.range.end] == place.xpointers) {
             self.start_narration(place.clip, Some(place.audio_time));
         } else {
             self.clear_place();
@@ -581,11 +582,19 @@ impl Reader {
         }
     }
 
-    /// Takes `update`'s position as the listening place, if `verso-book` has
-    /// read its passage.
-    fn confirm_place(&mut self, update: &Update) {
+    /// Takes `update`'s position as the listening place, or clears the place
+    /// at the book's end. The passage's text is saved with it, so `verso-book`
+    /// must have read the passage, unless `unread` allows saving without: it
+    /// isn't heard from under another screen, and leaving can't wait for it.
+    fn confirm_place(&mut self, update: &Update, unread: bool) {
         let status = &update.status;
-        if update.done < self.narration.floor || !status.narrating() {
+        if update.done < self.narration.floor {
+            return;
+        }
+        if status.state == State::Ended {
+            return self.clear_place();
+        }
+        if !status.narrating() {
             return;
         }
         let Some((overlays, (clip, position))) =
@@ -594,10 +603,29 @@ impl Reader {
             return;
         };
         let passage = overlays.timeline.passage(clip);
-        let data = self.narration.located.as_ref().filter(|l| l.passage == passage).and_then(|l| l.data.as_ref());
-        if let Some(place) = data.and_then(|d| Place::new(overlays, clip, &d.range, position)) {
+        let range = match self.narration.located.as_ref().filter(|l| l.passage == passage) {
+            Some(located) => located.data.as_ref().map(|d| d.range.clone()),
+            None => unread.then(|| TextRange { start: Position::default(), end: Position::default() }),
+        };
+        if let Some(place) = range.and_then(|range| Place::new(overlays, clip, &range, position)) {
             self.narration.confirmed = Some(place);
         }
+    }
+
+    /// Writes the place at once while paused, else once in each period.
+    fn write_due_place(&mut self) {
+        let update = &self.narration.update;
+        if update.status.state == State::Paused || self.narration.written != Some(update.period) {
+            self.write_place();
+        }
+    }
+
+    /// The place follows playback with another screen over the book too.
+    pub(super) fn keep_narration_place(&mut self) {
+        let Some(session) = self.narration.book.session.clone() else { return };
+        self.narration.update = session.update();
+        self.confirm_place(&self.narration.update.clone(), true);
+        self.write_due_place();
     }
 
     fn write_place(&mut self) {
@@ -622,7 +650,7 @@ impl Reader {
     /// ahead of the writer's flush.
     pub(super) fn save_narration(&mut self) {
         if let Some(session) = self.narration.book.session.clone() {
-            self.confirm_place(&session.current());
+            self.confirm_place(&session.current(), true);
         }
         self.write_place();
     }

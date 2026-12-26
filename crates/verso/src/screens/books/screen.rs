@@ -849,6 +849,11 @@ impl Screen for Books {
             }
         }
     }
+    fn on_covered_background(&mut self) {
+        if let Some(r) = &mut self.reader {
+            r.on_covered_background();
+        }
+    }
     fn after_present(&mut self) {
         self.persist_navigation();
         if let Some(r) = &mut self.reader {
