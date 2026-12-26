@@ -5,7 +5,7 @@
 
 use super::narration_prompt::notice_text;
 use crate::geom::{Point, Rect};
-use crate::gfx::{HAlign, Icon, Weight};
+use crate::gfx::{HAlign, Icon, TextStyle, Weight};
 use crate::i18n::L10n;
 use crate::readalong::coordinator::{State, Status};
 use crate::readalong::place::SPEEDS;
@@ -54,11 +54,23 @@ pub(super) struct View {
 }
 
 /// `m:ss`, `h:mm:ss`, or `—` when unknown.
-fn time(seconds: Option<f64>) -> String {
+fn time(seconds: Option<f64>, hours: bool) -> String {
     let Some(seconds) = seconds.filter(|s| s.is_finite() && *s >= 0.0) else { return "—".into() };
     let s = seconds as u64;
     let (h, m, s) = (s / 3600, s % 3600 / 60, s % 60);
-    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+    if h > 0 || hours { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+/// A time counting towards `whole`, and `whole`: the first takes the second's
+/// shape, hours and leading zeros included, so that in tabular digits the line
+/// holds still as it counts.
+fn times(now: Option<f64>, whole: Option<f64>) -> (String, String) {
+    let whole = time(whole, false);
+    let mut counted = time(now, whole.matches(':').count() == 2);
+    if now.is_some() {
+        counted.insert_str(0, &"0".repeat(whole.len().saturating_sub(counted.len())));
+    }
+    (counted, whole)
 }
 
 fn state_label(view: &View, l10n: L10n) -> Cow<'static, str> {
@@ -81,6 +93,11 @@ fn speed_label(speed: f64, l10n: L10n) -> String {
     format!("{}×", decimal(speed, places, l10n))
 }
 
+/// The second status line's.
+fn time_style(t: &Theme) -> TextStyle {
+    t.caption.gray(INK2).tabular()
+}
+
 /// The two status lines of the expanded bar.
 pub(super) fn status_lines(view: &View, l10n: L10n) -> [String; 2] {
     let status = &view.status;
@@ -94,15 +111,19 @@ pub(super) fn status_lines(view: &View, l10n: L10n) -> [String; 2] {
     first += &l10n.fmt("readalong-chapter", &[("chapter", chapter.into()), ("count", count.into())]);
     let second = match (&status.error, status.state) {
         (Some(error), State::Error | State::Idle) => notice_text(error, l10n),
-        _ => l10n.fmt(
-            "readalong-times",
-            &[
-                ("position", time(status.position).into()),
-                ("duration", time(status.duration).into()),
-                ("elapsed", time(status.book.elapsed).into()),
-                ("total", time(Some(status.book.duration)).into()),
-            ],
-        ),
+        _ => {
+            let (position, duration) = times(status.position, status.duration);
+            let (elapsed, total) = times(status.book.elapsed, Some(status.book.duration));
+            l10n.fmt(
+                "readalong-times",
+                &[
+                    ("position", position.into()),
+                    ("duration", duration.into()),
+                    ("elapsed", elapsed.into()),
+                    ("total", total.into()),
+                ],
+            )
+        }
     };
     [first, second]
 }
@@ -340,7 +361,7 @@ impl NarrationBar {
         cx.hline(self.rect.y, self.rect.x, self.rect.right(), t.border, INK);
         let [first, second] = status_lines(view, cx.l10n);
         cx.line(&first, t.caption.weight(Weight::SemiBold).gray(INK), self.lines[0], HAlign::Center);
-        cx.line(&second, t.caption.gray(INK2), self.lines[1], HAlign::Center);
+        cx.line(&second, time_style(t), self.lines[1], HAlign::Center);
         for button in [&self.back, &self.play, &self.forward, &self.follow, &self.more] {
             button.draw(cx);
         }
@@ -397,6 +418,26 @@ mod tests {
     use crate::readalong::timeline::BookProgress;
 
     #[test]
+    fn the_time_line_holds_its_width_as_it_counts() {
+        let (t, l10n) = (Theme::for_dpi(300), L10n::default());
+        let mut text = crate::gfx::TextRenderer::new();
+        // A track and a book each side of an hour.
+        for (duration, total) in [(1772.0, 50_834.0), (5000.0, 2000.0)] {
+            let mut width = |position: f64, elapsed: f64| {
+                let book = BookProgress { elapsed: Some(elapsed), duration: total, ..BookProgress::default() };
+                let status = Status { position: Some(position), duration: Some(duration), book, ..Status::default() };
+                let [_, line] = status_lines(&View { status, ..View::default() }, l10n);
+                text.width(&line, time_style(&t))
+            };
+            let start = width(0.0, 0.0);
+            for share in [0.004, 0.04, 0.071, 0.34, 0.41, 0.72, 0.9999] {
+                let at = width(duration * share, total * share);
+                assert!((at - start).abs() < 0.01, "{share} of {duration}: {at} for {start}");
+            }
+        }
+    }
+
+    #[test]
     fn the_folded_status_ignores_the_clock() {
         let book = BookProgress { elapsed: Some(1.0), duration: 3725.0, chapter: Some(3), chapter_count: 12 };
         let status = Status {
@@ -411,7 +452,7 @@ mod tests {
         let l10n = L10n::default();
         assert_eq!(
             status_lines(&view, l10n),
-            ["Playing · 1.5× · Narrated chapter 3/12", "Track 1:01 / 1:00:00 · Book 0:01 / 1:02:05"]
+            ["Playing · 1.5× · Narrated chapter 3/12", "Track 0:01:01 / 1:00:00 · Book 0:00:01 / 1:02:05"]
         );
         let folded = compact(&view, l10n);
         assert_eq!(folded, (Icon::Play, "1.5× · 3/12".into()));

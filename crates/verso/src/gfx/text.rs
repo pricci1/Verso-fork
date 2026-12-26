@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cosmic_text::{
-    Align, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Fallback, Family as CtFamily, FontSystem, LineIter, Metrics,
-    PhysicalGlyph, Shaping, SwashCache, SwashContent, Wrap, fontdb,
+    Align, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Fallback, Family as CtFamily, FeatureTag, FontFeatures,
+    FontSystem, LineIter, Metrics, PhysicalGlyph, Shaping, SwashCache, SwashContent, Wrap, fontdb,
 };
 use unicode_script::Script;
 
@@ -118,11 +118,13 @@ pub struct TextStyle {
     pub gray: u8,
     /// Extra space between letters, in em (0.08 = 8% of the font size).
     pub tracking: f32,
+    /// Digits all as wide as each other, for numbers that count in place.
+    pub tabular: bool,
 }
 
 impl TextStyle {
     pub const fn new(size: f32, weight: Weight, family: Family) -> Self {
-        Self { size, weight, family, gray: 0, tracking: 0.0 }
+        Self { size, weight, family, gray: 0, tracking: 0.0, tabular: false }
     }
 
     pub const fn gray(self, gray: u8) -> Self {
@@ -147,6 +149,10 @@ impl TextStyle {
         Self { tracking, ..self }
     }
 
+    pub const fn tabular(self) -> Self {
+        Self { tabular: true, ..self }
+    }
+
     /// Distance between baselines of wrapped lines.
     pub fn line_height(&self) -> f32 {
         (self.size * 1.25).round()
@@ -161,6 +167,7 @@ struct Params {
     weight: Weight,
     family: Family,
     tracking: u32,
+    tabular: bool,
     width: Option<u32>,
     /// 0 = no limit.
     max_lines: usize,
@@ -174,6 +181,7 @@ impl Params {
             weight: style.weight,
             family: style.family,
             tracking: style.tracking.to_bits(),
+            tabular: style.tabular,
             width: width.map(|w| w.to_bits()),
             max_lines,
             align,
@@ -977,6 +985,11 @@ impl TextRenderer {
         let mut attrs = Attrs::new().family(CtFamily::Name(self.families.name(style.family))).weight(weight);
         if style.tracking != 0.0 {
             attrs = attrs.letter_spacing(style.tracking);
+        }
+        if style.tabular {
+            let mut features = FontFeatures::new();
+            features.enable(FeatureTag::new(b"tnum"));
+            attrs = attrs.font_features(features);
         }
         let align = match align {
             HAlign::Left => Align::Left,
