@@ -397,6 +397,26 @@ fn the_margin_bar_sits_beside_each_page_of_a_spread_that_shows_the_passage() {
     remove_store("narration-spread");
 }
 
+#[test]
+fn a_right_to_left_books_margin_bar_is_on_the_right() {
+    let mut book = Book::new("narration-rtl");
+    book.r.page_progression = Some(crate::library::PageProgression::Rtl);
+    let side = book.r.page_geometry(book.theme.dpi).side;
+    book.narrate(0, 100);
+    // A line reaching the right margin.
+    book.play(State::Playing, Some(1), 0);
+    book.asked();
+    book.passage(0, &[]);
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(0)]);
+    let line = Rect::new(side + 40, 100, 600 - 2 * side - 40, 20);
+    book.reply(ReadAlongResult::PassageRects(Some(vec![(line, None)])));
+    let [(x, y, h)] = <[_; 1]>::try_from(bars(&book)).unwrap();
+    assert_eq!((y, h), (100, 20));
+    assert!(x >= line.right() && x < 600, "right of the text: {x}");
+    remove_store("narration-rtl");
+}
+
 fn frame(r: &mut Reader, theme: &Theme) -> Vec<u8> {
     use crate::gfx::{Canvas, IconRenderer, TextRenderer};
     let (mut canvas, mut text, mut icons) = (Canvas::new(600, 800), TextRenderer::new(), IconRenderer::default());

@@ -406,28 +406,33 @@ impl Reader {
     }
 
     /// A bar in the margin beside the passage's lines, on each page of the
-    /// screen that shows some. None where the margin is too narrow to keep it
-    /// off the text.
+    /// screen that shows some: before them, or after them in a right-to-left
+    /// book. None where the margin is too narrow to keep it off the text.
     fn margin_bars(&self, boxes: &Boxes, thickness: i32, t: &Theme) -> Vec<Rect> {
         let side = self.page_geometry(t.dpi).side;
-        let width = self.screen.w;
-        // Where each page starts and ends, and where its text column starts.
+        let (width, rtl) = (self.screen.w, self.book_rtl());
+        // Where each page starts and ends, and where its text column does.
         let pages = if self.columns == 2 {
             let half_gutter = PageLayout::two_page_gutter(side, self.font_px()) / 2;
-            vec![(0, width / 2, side), (width / 2, width, width / 2 + half_gutter)]
+            let middle = width / 2;
+            vec![(0, middle, side, middle - half_gutter), (middle, width, middle + half_gutter, width - side)]
         } else {
-            vec![(0, width, side)]
+            vec![(0, width, side, width - side)]
         };
         pages
             .into_iter()
-            .filter_map(|(from, to, column)| {
+            .filter_map(|(from, to, start, end)| {
                 let lines = boxes.iter().map(|(r, _)| r).filter(|r| (from..to).contains(&r.center().x));
                 let top = lines.clone().map(|r| r.y).min()?;
                 let bottom = lines.clone().map(|r| r.bottom()).max()?;
-                // Anchor to the margin, not the first glyph of an indented line.
-                let edge = lines.map(|r| r.x).min()?.min(column);
-                let gap = t.mm(1.0).max(1).min(edge - from - thickness);
-                (gap >= 0).then(|| Rect::new(edge - gap - thickness, top, thickness, bottom - top))
+                // Anchor to the margin, not to where an indented or short line
+                // begins or ends.
+                let edge =
+                    if rtl { lines.map(|r| r.right()).max()?.max(end) } else { lines.map(|r| r.x).min()?.min(start) };
+                let room = if rtl { to - edge } else { edge - from };
+                let gap = t.mm(1.0).max(1).min(room - thickness);
+                let x = if rtl { edge + gap } else { edge - gap - thickness };
+                (gap >= 0).then(|| Rect::new(x, top, thickness, bottom - top))
             })
             .collect()
     }
