@@ -90,6 +90,47 @@ fn sleep_turns_wifi_off_at_once_and_drops_the_manual_hold() {
 }
 
 #[test]
+fn narration_stops_only_the_keepers_own_off_and_the_grace_starts_after_it() {
+    let t = Instant::now();
+    let second = Duration::from_secs(1);
+    let mut c = core(true, true, t);
+    c.start_grace(t);
+    c.block_off();
+    assert_eq!(step(&mut c, t + GRACE * 3), None);
+    // Narration pauses long after: the grace counts from then.
+    let paused = t + GRACE * 3;
+    c.unblock_off(paused);
+    assert_eq!(step(&mut c, paused + GRACE - second), None);
+    assert_eq!(step(&mut c, paused + GRACE), Some(false));
+    // It never turns Wi-Fi on.
+    c.block_off();
+    assert_eq!(step(&mut c, paused + GRACE), None);
+    c.unblock_off(paused);
+    assert_eq!(step(&mut c, paused + GRACE * 2), None);
+    // The reader's switch and sleep go through.
+    c.set_manual(true, t);
+    step(&mut c, t);
+    c.block_off();
+    c.set_manual(false, t);
+    assert_eq!(step(&mut c, t), Some(false));
+    c.set_manual(true, t);
+    step(&mut c, t);
+    c.sleep(t);
+    assert_eq!(step(&mut c, t), Some(false));
+    // Automatic mode off, a feature's own on goes back off later, not under
+    // the narration.
+    let mut c = core(false, false, t);
+    let hold = c.hold();
+    step(&mut c, t);
+    c.block_off();
+    c.release(hold, t);
+    assert_eq!(step(&mut c, t + GRACE * 2), None);
+    c.unblock_off(t);
+    assert_eq!(step(&mut c, t + GRACE - second), None);
+    assert_eq!(step(&mut c, t + GRACE), Some(false));
+}
+
+#[test]
 fn manual_off_keeps_wifi_on_while_a_feature_holds_it() {
     let t = Instant::now();
     let mut c = core(true, false, t);

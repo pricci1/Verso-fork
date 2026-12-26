@@ -10,6 +10,9 @@
 //! Kobo), `sleep` turns Wi-Fi off with Automatic mode off too. With Automatic mode off, `set_manual` switches
 //! straight through, and a hold turns Wi-Fi on only when it was off, and
 //! back off without a grace once the last hold is dropped (Wi-Fi transfer).
+//! `block_off` holds off only the offs the keeper decides by itself, for
+//! narration: turning Wi-Fi off is airplane mode, which takes Bluetooth down.
+//! It never turns Wi-Fi on, and the reader's off and sleep go through.
 //! `keep` holds for what runs until stopped (the SSH server), taken again
 //! after a sleep; `start_grace` at startup lets Wi-Fi left on go off; and
 //! `take_joined` tells when Wi-Fi joined a network for a hold, so a due
@@ -185,6 +188,10 @@ pub(super) struct Core {
     restore_owed: bool,
     /// The restore running hasn't asked for Bluetooth yet.
     restore_unasked: bool,
+    /// `OffBlock`s: no off of the keeper's own while there are any.
+    blockers: u32,
+    /// The off waiting is the reader's or sleep's, which `blockers` don't stop.
+    asked_off: bool,
     /// Threads in `Hold::wait_*`: the link is read for them.
     pub(super) waiters: usize,
     /// Automatic mode: Wi-Fi joined a network for a hold, since `take_joined`.
@@ -224,6 +231,8 @@ impl Core {
             restoring: false,
             restore_unasked: false,
             restore_owed: false,
+            blockers: 0,
+            asked_off: false,
             waiters: 0,
             joined: false,
             errors: Vec::new(),
@@ -260,14 +269,31 @@ impl Core {
                 (self.wifi == Some(false) && !self.turned_on && !self.blocked).then_some(true)
             } else {
                 // After a failed off, `off_at` is when to try again.
-                (self.turned_on && self.off_at.is_none_or(|at| now >= at)).then_some(false)
+                (self.turned_on && !self.off_blocked() && self.off_at.is_none_or(|at| now >= at)).then_some(false)
             };
         }
         if self.wanted() {
             return (self.wifi == Some(false) && !self.blocked).then_some(true);
         }
         let due = self.off_at.is_some_and(|at| now >= at);
-        (due && self.wifi == Some(true)).then_some(false)
+        (due && self.wifi == Some(true) && !self.off_blocked()).then_some(false)
+    }
+
+    fn off_blocked(&self) -> bool {
+        self.blockers > 0 && !self.asked_off
+    }
+
+    pub(super) fn block_off(&mut self) {
+        self.blockers += 1;
+    }
+
+    /// The grace starts over when the last block goes.
+    pub(super) fn unblock_off(&mut self, now: Instant) {
+        self.blockers -= 1;
+        let owed = if self.auto { self.off_at.is_some() } else { self.turned_on && !self.held() };
+        if self.blockers == 0 && !self.asked_off && owed {
+            self.off_at = Some(now + GRACE);
+        }
     }
 
     /// Forgets an off that's due but has nothing to switch. Not while Wi-Fi
@@ -283,6 +309,7 @@ impl Core {
     pub(super) fn begin(&mut self, on: bool) -> bool {
         self.switching = Some(on);
         self.off_at = None;
+        self.asked_off = false;
         if self.auto {
             (on && self.manual) || (!on && std::mem::take(&mut self.manual_off))
         } else {
@@ -343,6 +370,7 @@ impl Core {
         self.holds.insert(self.next_hold, self.epoch);
         self.blocked = false;
         self.off_at = None;
+        self.asked_off = false;
         self.next_hold
     }
 
@@ -383,6 +411,7 @@ impl Core {
         self.manual = on;
         self.manual_off = !on && !self.held();
         self.off_at = self.manual_off.then_some(now);
+        self.asked_off = self.manual_off;
     }
 
     pub(super) fn sleep(&mut self, now: Instant) {
@@ -401,6 +430,7 @@ impl Core {
         self.manual = false;
         self.epoch += 1;
         self.off_at = Some(now);
+        self.asked_off = true;
     }
 
     pub(super) fn set_auto(&mut self, auto: bool, now: Instant) {
@@ -410,6 +440,7 @@ impl Core {
         self.auto = auto;
         self.forget_launch_state = !auto;
         (self.manual, self.manual_off, self.request, self.turned_on) = (false, false, None, false);
+        self.asked_off = false;
         self.off_at = (auto && !self.held()).then_some(now + GRACE);
     }
 
@@ -461,7 +492,7 @@ impl Core {
     /// a reading while Wi-Fi isn't known.
     fn deadline(&self) -> Option<Instant> {
         let poll = self.read_every().map(|every| self.last_read.map_or(Instant::now(), |at| at + every));
-        let off = self.off_at.filter(|_| self.wifi.is_some());
+        let off = self.off_at.filter(|_| self.wifi.is_some() && !self.off_blocked());
         [off, poll].into_iter().flatten().min()
     }
 
@@ -565,6 +596,19 @@ impl Keeper {
         log::info!("Wi-Fi: held for {reason}");
         let (id, failed) = self.change(|core, _| (core.hold(), core.failed));
         Hold { shared: self.shared.clone(), id, failed, reason }
+    }
+
+    /// Keeps the keeper from turning Wi-Fi off by itself until dropped.
+    pub fn block_off(&self) -> OffBlock {
+        log::info!("Wi-Fi: not to be turned off while narrating");
+        self.change(|core, _| core.block_off());
+        OffBlock(self.shared.clone())
+    }
+
+    /// Something blocks an off now.
+    #[cfg(test)]
+    pub fn blocked(&self) -> bool {
+        self.shared.lock().blockers > 0
     }
 
     /// Holds Wi-Fi for `reason` while `on`, in Automatic mode only: for
@@ -700,6 +744,15 @@ impl Drop for Keeper {
 }
 
 /// Keeps Wi-Fi on (in Automatic mode) while it lives.
+pub struct OffBlock(Arc<Shared>);
+
+impl Drop for OffBlock {
+    fn drop(&mut self) {
+        self.0.lock().unblock_off(Instant::now());
+        self.0.wake();
+    }
+}
+
 pub struct Hold {
     shared: Arc<Shared>,
     id: u64,

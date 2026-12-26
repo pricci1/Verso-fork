@@ -228,6 +228,7 @@ impl Screen for Reader {
             Overlay::RemoveBookmark(confirm) => confirm.draw(cx),
             Overlay::Install(sheet) => sheet.draw(cx),
             Overlay::End(sheet) => sheet.draw(cx),
+            Overlay::Narration(prompt) => prompt.draw(cx),
             Overlay::ImageViewer(_) => {}
         }
         // Drawing the card may have taken a reply that matched another span.

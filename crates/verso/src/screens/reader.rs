@@ -5,8 +5,8 @@
 //! (highlights, notes, bookmarks), `reading_mark` (temporary margin dot),
 //! `menu_sync` (menu and text sheets), `lookup`, `search`, `offer` (the card
 //! offering KOReader's or the server's newer position), `server_sync`
-//! (progress sync's triggers), `readalong`, `narration_bar` and `lifecycle`;
-//! `rg -n '^//!'` lists the rest.
+//! (progress sync's triggers), `readalong`, `narration_bar`, `narration_prompt`
+//! and `lifecycle`; `rg -n '^//!'` lists the rest.
 mod annotations;
 pub(super) mod bars;
 mod book_language;
@@ -20,6 +20,7 @@ mod lookup;
 mod marks;
 mod menu_sync;
 mod narration_bar;
+mod narration_prompt;
 mod offer;
 mod paging;
 mod readalong;
@@ -455,6 +456,8 @@ enum Overlay {
     ImageViewer(Box<ImageViewer>),
     /// Installing a module a lookup offered.
     Install(Box<ModuleSheet>),
+    /// Why Read along couldn't start, or stopped.
+    Narration(Box<narration_prompt::NarrationPrompt>),
 }
 impl Reader {
     pub fn book_id(&self) -> &str {
@@ -850,6 +853,7 @@ pub(super) fn fit_samples(
     samples.extend(offer::fit_samples(t, screen, l10n));
     samples.extend(SearchBar::new(t, screen, l10n).fit_samples(t, text));
     samples.extend(layout::fit_samples(t, screen, text, l10n));
+    samples.extend(narration_prompt::fit_samples(t, screen, text, l10n));
     samples
 }
 

@@ -644,6 +644,13 @@ impl Reader {
                     }
                 }
             }
+            Overlay::Narration(prompt) => {
+                if prompt.on_gesture(&g) {
+                    self.overlay = Overlay::None;
+                    self.update_narration(cx);
+                }
+                cx.redraw();
+            }
             Overlay::End(sheet) => {
                 // A backward page turn closes it and turns back.
                 let back_dir = if rtl { Direction::Left } else { Direction::Right };

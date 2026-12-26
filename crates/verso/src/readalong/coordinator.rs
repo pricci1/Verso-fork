@@ -245,13 +245,20 @@ impl Coordinator {
             return;
         }
         if self.state == State::Stopping {
-            return self.finish_release(player.state);
+            return self.finish_release(&player);
         }
         if player.state == Player::Error {
             let message = player.error.unwrap_or_else(|| "audio playback failed".into());
             return self.fail(message, false);
         }
         let previous = self.position;
+        if let Some(why) = player.interrupted
+            && self.state == State::Playing
+        {
+            self.state = State::Paused;
+            self.error = Some(why.into());
+            self.errors += 1;
+        }
         if let Some(position) = player.position
             && (self.state != State::Paused || player.state == Player::Paused)
         {
@@ -278,14 +285,15 @@ impl Coordinator {
         }
     }
 
-    /// Stops the player and removes the extracted files, without waiting for
-    /// the player to report them free.
+    /// Stops the player and removes the extracted files. A player that may
+    /// still hold them keeps them until Verso next starts.
     pub fn close(mut self) -> Box<dyn Files> {
         if !matches!(self.state, State::Loading | State::Stopping) {
             let _ = self.player.stop();
         }
-        self.player.close();
-        self.files.cleanup();
+        if self.player.close() {
+            self.files.cleanup();
+        }
         self.files
     }
 
@@ -311,9 +319,11 @@ impl Coordinator {
             Ok(file) => file,
             Err(failure) => return self.fail(failure.message, failure.recoverable),
         };
+        let end = self.overlays.timeline.narrated_end(&audio_path);
         self.resource = Some(Resource { audio_path, file: file.clone() });
-        if let Err(e) = self.player.open(&file, start, false, self.speed) {
-            self.fail(format!("{e:#}"), false);
+        match self.player.open(&file, start, false, self.speed) {
+            Ok(()) => end.into_iter().for_each(|end| self.player.narrated_until(end)),
+            Err(e) => self.fail(format!("{e:#}"), false),
         }
     }
 
@@ -325,6 +335,11 @@ impl Coordinator {
                 self.position = Some(self.start);
                 self.duration = player.duration;
                 self.update_clip(self.start);
+                // It came up without output.
+                if let Some(why) = player.interrupted {
+                    self.error = Some(why.into());
+                    self.errors += 1;
+                }
             }
             _ => {}
         }
@@ -365,9 +380,12 @@ impl Coordinator {
     }
 
     /// The old file goes only after the player lets it go.
-    fn finish_release(&mut self, player: Player) {
-        match player {
-            Player::Error => return self.fail_after_stop("audio failed while stopping".into()),
+    fn finish_release(&mut self, player: &crate::platform::audio::Status) {
+        match player.state {
+            Player::Error => {
+                let why = player.error.clone().unwrap_or_else(|| "audio failed while stopping".into());
+                return self.fail_after_stop(why);
+            }
             Player::Idle => {}
             _ => return,
         }

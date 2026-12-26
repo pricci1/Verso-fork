@@ -3092,3 +3092,13 @@ readalong-chapter = Narrated chapter { $chapter }/{ $count }
 readalong-times = Track { $position } / { $duration } · Book { $elapsed } / { $total }
 readalong-stopped = Read along stopped. Reopen the book to try again.
 readalong-nothing-here = No narration here
+# The sheet that says why narration couldn't start or stopped.
+readalong-reopen = Reopen the book to try again.
+# Settings → Reading → Read along: the audio player that was found.
+readalong-player-looking = Player: looking…
+readalong-player-missing = Player: KinAMP isn’t installed.
+readalong-player-kinamp = Player: KinAMP in { $path }. It can change the playback speed.
+readalong-player-kinamp-no-speed = Player: KinAMP in { $path }. It can’t change the playback speed.
+# The desktop simulator's player.
+readalong-player-simulator = Player: { $name }.
+readalong-player-note = KinAMP is installed separately: see Read along in the user guide.

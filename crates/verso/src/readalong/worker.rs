@@ -4,14 +4,16 @@
 //! active, and wakes the UI only when something shown changes, and every
 //! `SAVE_EVERY` while playing, for the reader to save the place. Dropping the
 //! `Session` stops narration and removes the files; `join_all` waits for that
-//! before the app exits.
+//! before the app exits. While narration plays it holds off Automatic
+//! Wi-Fi's off and keeps the Kindle from its idle sleep.
 
 use super::coordinator::{Coordinator, Files, State, Status};
 use super::extract::Extractor;
 use super::overlays::Overlays;
 use super::place::SAVE_EVERY;
-use crate::platform::Waker;
 use crate::platform::audio::Adapter;
+use crate::platform::wifi::Keeper;
+use crate::platform::{Waker, awake};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -20,6 +22,10 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(180);
+/// Well under the shortest idle timeout.
+const POSTPONE_SLEEP: Duration = Duration::from_secs(60);
+/// How long sleep waits for the player to let go.
+const RELEASE_WAIT: Duration = Duration::from_secs(3);
 
 static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 
@@ -67,6 +73,8 @@ pub struct Session {
     latest: RefCell<Update>,
     /// The player as last polled, sent or not.
     current: Arc<Mutex<Update>>,
+    /// How long `settle` waits.
+    wait: Duration,
 }
 
 impl Session {
@@ -76,15 +84,17 @@ impl Session {
         overlays: Arc<Overlays>,
         speed: f64,
         waker: Waker,
+        wifi: Arc<Keeper>,
     ) -> std::io::Result<Self> {
         let files = move || Box::new(Extractor::new(book, cache)) as Box<dyn Files>;
-        Self::with(overlays, speed, waker, crate::platform::audio::open, files)
+        Self::with(overlays, speed, waker, wifi, crate::platform::audio::open, files)
     }
 
     fn with(
         overlays: Arc<Overlays>,
         speed: f64,
         waker: Waker,
+        wifi: Arc<Keeper>,
         player: impl Fn() -> Box<dyn Adapter> + Send + 'static,
         files: impl FnOnce() -> Box<dyn Files> + Send + 'static,
     ) -> std::io::Result<Self> {
@@ -95,14 +105,15 @@ impl Session {
         let published = current.clone();
         let thread = std::thread::Builder::new()
             .name("verso-readalong".into())
-            .spawn(move || run(overlays, speed, received, send, published, waker, player, files()))?;
+            .spawn(move || run(overlays, speed, received, send, published, waker, wifi, player, files()))?;
         let mut threads = THREADS.lock().unwrap_or_else(|e| e.into_inner());
         threads.retain(|t| !t.is_finished());
         threads.push(thread);
         log::info!("read-along: playback thread started");
         // Request 1 is the player's answer about speed, which `run` gives
         // unasked: the session is pending until then.
-        Ok(Self { requests, updates, sent: Cell::new(1), latest: RefCell::new(idle), current })
+        let (sent, latest) = (Cell::new(1), RefCell::new(idle));
+        Ok(Self { requests, updates, sent, latest, current, wait: RELEASE_WAIT })
     }
 
     pub fn send(&self, request: Request) {
@@ -132,6 +143,20 @@ impl Session {
         self.sent.get()
     }
 
+    /// Waits for the last request to be done, for sleep: a `Release` must
+    /// reach the player before the device stops. False if it took too long.
+    pub fn settle(&self) -> bool {
+        let deadline = Instant::now() + self.wait;
+        while self.pending() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.updates.recv_timeout(left) {
+                Ok(update) => *self.latest.borrow_mut() = update,
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
     /// A request hasn't been answered yet.
     pub fn pending(&self) -> bool {
         self.update().done < self.sent.get()
@@ -145,8 +170,8 @@ impl Session {
     pub fn stub() -> (Self, mpsc::Receiver<(u64, Request)>, mpsc::Sender<Update>) {
         let (requests, received) = mpsc::channel();
         let (send, updates) = mpsc::channel();
-        let session =
-            Self { requests, updates, sent: Cell::new(0), latest: RefCell::default(), current: Default::default() };
+        let (sent, latest, current) = (Cell::new(0), RefCell::default(), Default::default());
+        let session = Self { requests, updates, sent, latest, current, wait: Duration::ZERO };
         (session, received, send)
     }
 
@@ -178,9 +203,12 @@ fn run(
     updates: mpsc::Sender<Update>,
     current: Arc<Mutex<Update>>,
     waker: Waker,
+    wifi: Arc<Keeper>,
     player: impl Fn() -> Box<dyn Adapter>,
     files: Box<dyn Files>,
 ) {
+    let mut wifi_stays = None;
+    let mut postponed: Option<Instant> = None;
     // The coordinator holds the files while it lives.
     let mut files = Some(files);
     let mut coordinator: Option<Coordinator> = None;
@@ -188,7 +216,7 @@ fn run(
     let mut failed: Option<Status> = None;
     let mut crossings: (usize, Vec<f64>) = (usize::MAX, Vec::new());
     let mut watch = false;
-    let supports_speed = player().supports_speed();
+    let mut supports_speed = player().supports_speed();
     let mut sent = Update { done: 1, ..idle(&overlays, supports_speed.then_some(speed)) };
     current.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&sent);
     if updates.send(sent.clone()).is_err() {
@@ -246,6 +274,8 @@ fn run(
                 Request::Stop => coordinator.iter_mut().for_each(Coordinator::stop),
                 Request::Release => {
                     if let Some(c) = coordinator.take() {
+                        // What the last track showed stands until the next.
+                        supports_speed = c.status().speed.is_some();
                         failed = Some(c.status()).filter(|s| s.state == State::Error);
                         files = Some(c.close());
                     }
@@ -268,6 +298,19 @@ fn run(
             .filter(|&clip| overlays.timeline.passage(clip) == crossings.0)
             .and(status.position)
             .map_or(0, |position| crossings.1.partition_point(|&t| t <= position));
+        // Playing, or between two files of it.
+        let playing = matches!(status.state, State::Loading | State::Playing | State::Stopping);
+        if !playing {
+            (wifi_stays, postponed) = (None, None);
+        } else {
+            wifi_stays.get_or_insert_with(|| wifi.block_off());
+            if postponed.is_none_or(|at| at.elapsed() >= POSTPONE_SLEEP) {
+                if let Err(e) = awake::postpone_sleep() {
+                    log::warn!("read-along: couldn't put off the idle sleep: {e:#}");
+                }
+                postponed = Some(Instant::now());
+            }
+        }
         if status.state == State::Playing && saved.elapsed() >= SAVE_EVERY {
             saved = Instant::now();
             period += 1;

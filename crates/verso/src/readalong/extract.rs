@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 /// Left free beside the extracted file.
 const MARGIN: u64 = 32 << 20;
@@ -49,9 +50,13 @@ impl Extractor {
         let path = self.dir.join(format!("{}{}{suffix}", prefix(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let mut file = std::fs::File::create(&path)?;
         self.owned.push(path.clone());
-        if let Err(e) = io::copy(&mut entry, &mut file) {
-            let _ = self.remove(&path);
-            return Err(e.into());
+        let started = Instant::now();
+        match io::copy(&mut entry, &mut file) {
+            Ok(bytes) => log::info!("read-along: extracted {audio_path}, {bytes} bytes, in {:?}", started.elapsed()),
+            Err(e) => {
+                let _ = self.remove(&path);
+                return Err(e.into());
+            }
         }
         Ok(Ok(path))
     }

@@ -19,6 +19,7 @@
 //! the mark first and draws it with the new page.
 
 use super::narration_bar::{self, BarEvent, BarState, NarrationBar, View};
+use super::narration_prompt::NarrationPrompt;
 use super::{EventCx, Overlay, Reader};
 use crate::document::thread::{Command, Passage, ReadAlongQuery, ReadAlongResult};
 use crate::document::{TextLine, TextRange};
@@ -179,11 +180,17 @@ impl Reader {
         let status = self.narration.update.status.clone();
         if status.errors != self.narration.book.errors {
             self.narration.book.errors = status.errors;
-            // A terminal error's reason stays on the bar.
-            match (&status.error, status.state) {
-                (Some(_), State::Error) => cx.toast(cx.l10n.t("readalong-stopped"), None),
-                (Some(error), _) => cx.toast(error.clone(), None),
-                (None, _) => {}
+            if let Some(error) = &status.error {
+                let failed = matches!(status.state, State::Error | State::Idle);
+                // Something already open over the page stays.
+                if failed && matches!(self.overlay, Overlay::None) {
+                    let over = status.state == State::Error;
+                    let prompt = NarrationPrompt::new(cx.theme, self.screen, error, over, cx.l10n);
+                    self.overlay = Overlay::Narration(Box::new(prompt));
+                    cx.redraw();
+                } else {
+                    cx.toast(error.clone(), None);
+                }
             }
         }
         if !engaged(status.state) {
@@ -461,7 +468,7 @@ impl Reader {
         if self.narration.book.session.is_none() {
             let (path, overlays) = self.book_path.clone().zip(self.narration.book.overlays.clone())?;
             let (cache, speed) = (self.store.readalong_cache(), self.speed());
-            match Session::new(path, cache, overlays, speed, self.worker.waker()) {
+            match Session::new(path, cache, overlays, speed, self.worker.waker(), self.store.wifi()) {
                 Ok(session) => {
                     self.narration.watching = false;
                     self.narration.book.session = Some(Rc::new(session));
@@ -658,9 +665,13 @@ impl Reader {
         self.narration.in_step = None;
     }
 
-    /// Sleep ends narration and removes the extracted audio.
+    /// Sleep ends narration and removes the extracted audio. It waits, briefly,
+    /// for the player to have been stopped.
     pub(super) fn sleep_narration(&mut self) {
         self.narration_request(Request::Release);
+        if self.narration.book.session.as_ref().is_some_and(|s| !s.settle()) {
+            log::warn!("read-along: sleeping before the player let go");
+        }
         // The place is queued already; what was reported before mustn't
         // replace it.
         self.narration_moved();
@@ -728,7 +739,8 @@ impl Reader {
     /// Another sheet or the search bar takes the narration bar's place. Also
     /// checked as a frame is drawn, so the first one under a sheet is right.
     pub(super) fn close_covered_bar(&mut self) -> bool {
-        let covered = !matches!(self.overlay, Overlay::None) || self.search_bar.is_some();
+        let sheet = !matches!(self.overlay, Overlay::None | Overlay::Narration(_));
+        let covered = sheet || self.search_bar.is_some();
         covered && self.narration.book.bar.take().is_some()
     }
 

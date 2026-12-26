@@ -67,7 +67,6 @@ pub mod mdns;
 mod motion;
 #[cfg(any(feature = "kindle", test))]
 mod power;
-#[cfg(any(feature = "kindle", feature = "kobo", test))]
 #[cfg_attr(not(any(feature = "kindle", feature = "kobo")), allow(dead_code))]
 mod process;
 #[cfg(any(feature = "kindle", feature = "kobo", test))]
@@ -736,10 +735,21 @@ pub enum ScriptStep {
     Hold,
 }
 
+/// The simulator's player: `VERSO_SIM_AUDIO`, else `otherwise`.
+#[cfg(feature = "desktop")]
+fn use_sim_audio(otherwise: audio::Sim) {
+    audio::use_sim(match std::env::var("VERSO_SIM_AUDIO").as_deref() {
+        Ok("mpv") => audio::Sim::Mpv,
+        Ok("kinamp") => audio::Sim::Kinamp,
+        _ => otherwise,
+    });
+}
+
 /// A platform without a window that plays `script`, saves what's on its
 /// "screen" to `path` as a PNG after every update, and then quits.
 /// `device`: the simulator preset from `--device`. It plays no sound:
-/// narration runs on a scripted clock, or with `VERSO_SIM_AUDIO=mpv` on mpv.
+/// narration runs on a scripted clock, or with `VERSO_SIM_AUDIO` on `mpv` or
+/// `kinamp` (which `KINAMP_DIR` and `KINAMP_RUNTIME_DIR` point at).
 pub fn open_headless(
     path: &std::path::Path,
     script: Vec<ScriptStep>,
@@ -747,9 +757,7 @@ pub fn open_headless(
 ) -> Result<Box<dyn Platform>> {
     #[cfg(feature = "desktop")]
     {
-        if std::env::var_os("VERSO_SIM_AUDIO").is_none_or(|player| player != "mpv") {
-            audio::use_script();
-        }
+        use_sim_audio(audio::Sim::Script);
         Ok(Box::new(headless::Headless::new(path, script, sim_device(device)?)?))
     }
     #[cfg(not(feature = "desktop"))]
@@ -763,7 +771,10 @@ pub fn open_headless(
 /// preset from `--device` (devices ignore it).
 pub fn open(device: Option<&str>) -> Result<Box<dyn Platform>> {
     #[cfg(feature = "desktop")]
-    return Ok(Box::new(desktop::Desktop::open(sim_device(device)?)?));
+    {
+        use_sim_audio(audio::Sim::Mpv);
+        Ok(Box::new(desktop::Desktop::open(sim_device(device)?)?))
+    }
     #[cfg(feature = "kindle")]
     {
         let _ = device;
