@@ -93,6 +93,10 @@ impl Reader {
         if settings.dictionary_expanded {
             lookup = lookup.expanded(cx.theme);
         }
+        // Only for a word selected on the book page.
+        if self.narration.book.overlays.is_some() && self.selection.selected.is_some() {
+            lookup = lookup.with_read_from_here(cx.theme);
+        }
         self.overlay = Overlay::Lookup(Box::new(lookup));
         cx.redraw();
     }
@@ -123,7 +127,8 @@ impl Reader {
     pub(super) fn open_passage_actions(&mut self, cx: &mut EventCx) {
         let passage = self.selected_rect().unwrap_or_else(|| Rect::centered(self.screen.center(), 0, 0));
         let text = self.selection.selected.as_ref().map_or("", |s| s.text.as_str());
-        let bar = SelectionActions::new(cx.theme, self.screen, passage, text, cx.l10n);
+        let narrated = self.narration.book.overlays.is_some();
+        let bar = SelectionActions::new(cx.theme, self.screen, passage, text, narrated, cx.l10n);
         self.overlay = Overlay::SelectionActions(Box::new(bar));
         cx.redraw();
     }

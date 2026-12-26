@@ -106,6 +106,7 @@ impl Reader {
             && !self.selection.extending
             && self.selection.selected.is_none()
             && self.search_bar.is_none()
+            && self.narration.book.bar.is_none()
             && !self.layout.busy()
             && pill.generation == self.cache.generation
             && !self.card_visible()

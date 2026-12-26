@@ -127,6 +127,9 @@ impl Books {
                     log::warn!("not reopening book {id}: {e:#}");
                     return;
                 }
+                if let (Some(reader), Some(narration)) = (&mut self.reader, &state.narration) {
+                    reader.adopt_narration(narration.clone());
+                }
                 if self.complete_index().is_none()
                     && let Some(next) = &state.next_book
                     && let Some(reader) = &mut self.reader

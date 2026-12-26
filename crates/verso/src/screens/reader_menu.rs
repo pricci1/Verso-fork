@@ -34,6 +34,8 @@ pub enum MenuEvent {
     Close,
     Contents,
     Search,
+    /// The headphones: open the narration bar.
+    ReadAlong,
     /// The ribbon: toggle the bookmark on the page. The menu stays open.
     Bookmark,
     /// Highlights and bookmarks.
@@ -82,6 +84,8 @@ pub struct ReaderMenu {
     /// None for a comic.
     search: Option<IconButton>,
     light: IconButton,
+    /// Only for a narrated book.
+    read_along: Option<IconButton>,
     /// The battery indicator in the top bar (also opens the Top Drawer).
     battery: Rect,
     battery_press: Press,
@@ -176,6 +180,7 @@ impl ReaderMenu {
             bookmark,
             search,
             light,
+            read_along: None,
             battery,
             battery_press: Press::default(),
             panel,
@@ -206,6 +211,19 @@ impl ReaderMenu {
         self.progress.rtl = rtl;
     }
 
+    /// Adds Read along before the bookmark ribbon.
+    pub fn with_read_along(mut self) -> Self {
+        let ribbon = self.bookmark.rect();
+        let mut button = IconButton::new(Icon::Headphones);
+        button.place(Rect { x: ribbon.x - ribbon.w, ..ribbon });
+        self.top.trailing += ribbon.w;
+        self.read_along = Some(button);
+        self
+    }
+    #[cfg(test)]
+    pub fn read_along_rect(&self) -> Option<Rect> {
+        self.read_along.as_ref().map(IconButton::rect)
+    }
     /// The touch panel can lose a finger in the middle of the swipe, and a
     /// second swipe can land before the menu shows. Either would reach the
     /// controls under it, so touches count only after a moment.
@@ -283,6 +301,9 @@ impl ReaderMenu {
         cx.canvas.stroke_rounded_rect(shape, t.radius_sheet, t.border as f32, INK);
         self.top.draw(cx);
         self.bookmark.draw(cx);
+        if let Some(read_along) = &mut self.read_along {
+            read_along.draw(cx);
+        }
         if let Some(search) = &mut self.search {
             search.draw(cx);
         }
@@ -419,7 +440,7 @@ impl ReaderMenu {
 
     /// Snapshot of visible control state that `on_gesture` can change without
     /// returning an event (pressed buttons or scrubbed slider position).
-    pub fn visual_state(&self) -> ([bool; 10], u32) {
+    pub fn visual_state(&self) -> ([bool; 11], u32) {
         (
             [
                 self.top.is_pressed(),
@@ -432,6 +453,7 @@ impl ReaderMenu {
                 self.notes_press.is_down(),
                 self.text_press.is_down(),
                 self.layout_press.is_down(),
+                self.read_along.as_ref().is_some_and(IconButton::is_pressed),
             ],
             self.progress.value.to_bits(),
         )
@@ -465,6 +487,11 @@ impl ReaderMenu {
         }
         if self.bookmark.on_gesture(g) {
             return Some(MenuEvent::Bookmark);
+        }
+        if let Some(read_along) = &mut self.read_along
+            && read_along.on_gesture(g)
+        {
+            return Some(MenuEvent::ReadAlong);
         }
         if let Some(contents_rect) = self.contents_rect
             && pressed_tap(&mut self.contents_press, g, contents_rect)
@@ -606,11 +633,19 @@ pub(super) fn slider_offset(
 #[cfg(test)]
 pub(super) fn fit_samples(t: &Theme, screen: Rect, text: &mut TextRenderer, l10n: L10n) -> Vec<crate::ui::fit::Parts> {
     use crate::ui::fit::Parts;
+    // A narrated book: the fullest top bar.
     let m =
-        ReaderMenu::new(t, screen, "A long book title that will not fit the top bar", 10, 100, BookKind::Text, false);
+        ReaderMenu::new(t, screen, "A long book title that will not fit the top bar", 10, 100, BookKind::Text, false)
+            .with_read_along();
     let mut buttons = vec![m.prev.rect(), m.progress.bounds(), m.next.rect()];
     buttons.extend(m.button_rects());
-    let top = [m.bookmark.rect(), m.search.as_ref().unwrap().rect(), m.light.rect(), m.battery];
+    let top = [
+        m.read_along.as_ref().unwrap().rect(),
+        m.bookmark.rect(),
+        m.search.as_ref().unwrap().rect(),
+        m.light.rect(),
+        m.battery,
+    ];
     // A 12-character book-page label plus " · 100%" fits on the info line with
     // room left for the chapter title.
     let long_label = "Introductio… · 100%";

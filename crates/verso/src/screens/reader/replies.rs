@@ -450,6 +450,7 @@ impl Reader {
             _ => Turn::Jump,
         };
         self.stats_turn = turn;
+        self.narration_turns_to(page.generation, page.number);
         // Sent once the page is on screen; a page displayed before then
         // replaces it.
         self.page_status = (turn == Turn::Forward).then_some(paging::PageStatus::TurnedForward);

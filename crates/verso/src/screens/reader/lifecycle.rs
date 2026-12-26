@@ -70,6 +70,7 @@ impl Reader {
             && !self.selection.extending
             && self.extension.is_none()
             && self.search_bar.is_none()
+            && self.narration.book.bar.is_none()
             && !self.card_visible();
         match &self.shown {
             Some(page) if bare => {
@@ -183,6 +184,7 @@ impl Reader {
         // Never presented, so never sent; a reopen derives it again.
         self.page_status = None;
         self.cache.reset(self.cache.generation);
+        self.end_narration();
         self.worker.send(Command::Close);
         Ok(())
     }

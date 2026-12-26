@@ -97,6 +97,45 @@ pub(super) fn fragment_checks(engine: &CreEngine, layout: &Layout) {
         })
         .collect();
     assert!(mismatches.is_empty(), "unexpected resolved text: {mismatches:?}");
+    drop(doc);
+    long_passage(engine, layout, &dir.path().join("long.epub"));
+}
+
+/// A passage over several pages: where `verso-book` puts its breaks and which
+/// passage a page starts at.
+fn long_passage(engine: &CreEngine, layout: &Layout, path: &std::path::Path) {
+    // Under the resolver's 4,096-character limit.
+    let words = (0..500).map(|i| format!("wörd{i}")).collect::<Vec<_>>().join(" ");
+    write_sections_epub(path, &[format!(r#"<p id="long">{words}</p><p id="after">After.</p>"#)]);
+    let doc = engine.open(path, layout, None).expect("open long passage fixture");
+    let clips = vec![clip(0, "long"), self::clip(0, "after")];
+    let timeline = crate::readalong::timeline::Timeline::new(clips).unwrap();
+    let overlays = crate::readalong::overlays::Overlays { timeline, content_hash: [0; 32], skipped_clips: 0 };
+
+    let range = crate::readalong::resolver::passage(&doc, &overlays, 0).expect("the long passage");
+    let pages = crate::readalong::crossing::pages(&doc, &range).expect("a full layout");
+    assert!(pages.breaks.len() >= 2, "{pages:?}");
+    assert_eq!(
+        pages.breaks.iter().map(|b| b.1).collect::<Vec<_>>(),
+        (pages.first + 1..=pages.last).collect::<Vec<_>>()
+    );
+    // Each share of the characters is close to the share of the lines drawn
+    // before that page: a break off by a page would be 16 of 125 lines out.
+    let lines: Vec<usize> =
+        (pages.first..=pages.last).map(|page| doc.passage_rects(page, &range).unwrap().len()).collect();
+    let total = lines.iter().sum::<usize>() as f64;
+    let mut before = 0;
+    for (on_page, (share, _)) in lines.iter().zip(&pages.breaks) {
+        before += on_page;
+        assert!((share - before as f64 / total).abs() <= 0.03, "{share} after {before} of {total} lines");
+    }
+
+    let start_at = |page| crate::readalong::lookup::on_or_after_page(&doc, &overlays, page);
+    assert_eq!(start_at(pages.first), Some(0));
+    assert_eq!(start_at(pages.first + 1), Some(0), "a page inside the passage");
+    let after = crate::readalong::resolver::passage(&doc, &overlays, 1).unwrap();
+    assert_eq!(crate::readalong::lookup::selected(&doc, &overlays, &after), Some(1));
+    assert_eq!(crate::readalong::lookup::selected(&doc, &overlays, &range), Some(0));
 }
 
 fn clip(spine_index: usize, text_fragment: &str) -> crate::readalong::overlays::Clip {

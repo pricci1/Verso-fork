@@ -87,11 +87,16 @@ pub enum Icon {
     Camera,
     /// The top bar's Catalogs button (Lucide `library`).
     Library,
+    /// Read along in the Reader Menu (Lucide `headphones`).
+    Headphones,
+    /// The narration bar's state, folded (Lucide `play` and `pause`).
+    Play,
+    Pause,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 59] = [
+    pub const ALL: [Icon; 62] = [
         Icon::ArrowLeft,
         Icon::ChevronLeft,
         Icon::ChevronRight,
@@ -151,6 +156,9 @@ impl Icon {
         Icon::Sync,
         Icon::Camera,
         Icon::Library,
+        Icon::Headphones,
+        Icon::Play,
+        Icon::Pause,
     ];
 
     fn svg(self) -> &'static str {
@@ -211,6 +219,9 @@ impl Icon {
             Icon::Layout => include_str!("../../../../assets/icons/layout.svg"),
             Icon::Pin => include_str!("../../../../assets/icons/pin.svg"),
             Icon::PinOff => include_str!("../../../../assets/icons/pin-off.svg"),
+            Icon::Headphones => include_str!("../../../../assets/icons/headphones.svg"),
+            Icon::Play => include_str!("../../../../assets/icons/play.svg"),
+            Icon::Pause => include_str!("../../../../assets/icons/pause.svg"),
             Icon::Sync => include_str!("../../../../assets/icons/refresh-cw.svg"),
             Icon::Camera => include_str!("../../../../assets/icons/camera.svg"),
             Icon::Library => include_str!("../../../../assets/icons/library.svg"),

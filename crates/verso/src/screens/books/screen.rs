@@ -138,6 +138,12 @@ impl Screen for Books {
     fn paces_flashes(&self) -> bool {
         self.reader.is_some()
     }
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    fn audio_played(&mut self, cx: &mut EventCx) {
+        if let Some(reader) = &mut self.reader {
+            reader.audio_played(cx);
+        }
+    }
     fn take_page_change(&mut self) -> bool {
         std::mem::take(&mut self.page_changed)
     }
@@ -168,6 +174,7 @@ impl Screen for Books {
         state.next_book = self.reader.as_ref().and_then(Reader::cached_next_book).cloned();
         state.library_open = self.is_in_library();
         state.book_generation = self.reader.as_ref().map_or(self.generation, Reader::generation);
+        state.narration = self.reader.as_ref().map(Reader::carry_narration);
     }
     /// Home and Library in their normal states: no book, sheet, menu,
     /// search, multi-select or Cut-and-paste.

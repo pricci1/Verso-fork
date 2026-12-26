@@ -1781,11 +1781,15 @@ dicts-wordforms-unused-own = { $language } uses its own word forms
 lookup-action-extend = Extend
 lookup-action-highlight = Highlight
 lookup-action-note = Note
+# Starts an audiobook's narration at the selected word, in books that have one.
+lookup-action-read-from-here = Read from here
 lookup-action-search = Search
 lookup-bar-dict = Dict
 lookup-bar-extend = Extend
 lookup-bar-highlight = Highlight
 lookup-bar-note = Note
+# Under the headphones icon: start the narration at the selected passage. Keep it short.
+lookup-bar-read-from-here = From here
 lookup-bar-search = Search
 lookup-bar-translate = Translate
 lookup-bar-wiki = Wiki
@@ -3050,3 +3054,33 @@ readalong-mark = Narration mark
 readalong-mark-margin = Margin bar
 readalong-mark-underline = Underline
 readalong-kw-mark = margin bar, underline, highlight
+# The narration bar. Short: the buttons sit two or three in a row.
+readalong-seek-back = −15 s
+readalong-seek-forward = +15 s
+readalong-start-here = Start here
+readalong-play = Play
+readalong-pause = Pause
+readalong-follow-on = Follow on
+readalong-follow-off = Follow off
+readalong-more = More
+readalong-less = Less
+readalong-stop = Stop
+readalong-return = Return to narration
+# The bar's state.
+readalong-playing = Playing
+readalong-playing-browsing = Playing · browsing
+readalong-paused = Paused
+readalong-paused-browsing = Paused · browsing
+readalong-loading = Loading…
+readalong-stopping = Stopping…
+readalong-finished = Finished
+readalong-unavailable-state = Unavailable
+readalong-ready = Ready
+# The folded bar before the chapter is known.
+readalong-name = Read along
+# $chapter is a number or —.
+readalong-chapter = Narrated chapter { $chapter }/{ $count }
+# Times in the audio file playing and in the whole book's narration.
+readalong-times = Track { $position } / { $duration } · Book { $elapsed } / { $total }
+readalong-stopped = Read along stopped. Reopen the book to try again.
+readalong-nothing-here = No narration here

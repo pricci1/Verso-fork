@@ -34,7 +34,7 @@
 //! yields to a turn queued behind it (dropped; the reader asks again) and
 //! to a `Close`, `Layout`, `Contrast`, `Hinting`, `Hide`, `Position` or `Panel` (a
 //! long-press's panel query) waiting behind the prefetches, and to what
-//! answers about the shown page: `Select`, `Link`, `Image`, `Opening` and
+//! answers about the shown page: `Select`, `Link`, `Image`, `Opening`, `ReadAlong` and
 //! the start of a `Search` (see `schedule`). A `Position` drops the
 //! prefetches it overtook; the others leave them queued.
 //!
@@ -62,7 +62,8 @@ use crate::library::format::BookFormat;
 use crate::lock::MutexExt;
 use crate::page_layout::PageLayout;
 use crate::platform::Waker;
-use crate::readalong::overlays::Clip;
+use crate::readalong::crossing;
+use crate::readalong::overlays::Overlays;
 use anyhow::Result;
 pub use paint::{
     ImageRequest, LinkRequest, LocateRequest, OpeningRequest, Page, Paint, PanelRequest, Resolved, SearchRequest,
@@ -107,8 +108,32 @@ pub enum ReadAlongQuery {
     Compare(Position, Position),
     PositionPage(Position),
     PageStart(usize),
-    PassageRects { page: usize, range: TextRange },
-    Resolve { clip: Clip, next: Option<Clip> },
+    PassageRects {
+        page: usize,
+        range: TextRange,
+    },
+    /// The text of the passage starting at a clip, and its pages.
+    Passage {
+        overlays: Arc<Overlays>,
+        clip: usize,
+    },
+    /// The passage to start at from a page (Start here).
+    FindOnPage {
+        overlays: Arc<Overlays>,
+        page: usize,
+    },
+    /// The passage holding selected text (Read from here).
+    FindSelected {
+        overlays: Arc<Overlays>,
+        range: TextRange,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Passage {
+    pub range: TextRange,
+    /// None without a full layout.
+    pub pages: Option<crossing::Pages>,
 }
 
 #[allow(dead_code)] // Playback reads the rest.
@@ -120,7 +145,8 @@ pub enum ReadAlongResult {
     PositionPage(Option<usize>),
     PageStart(Option<Position>),
     PassageRects(Option<PassageRects>),
-    Resolve(Option<TextRange>),
+    Passage(Option<Passage>),
+    Found(Option<usize>),
 }
 
 impl ReadAlongQuery {
@@ -135,8 +161,15 @@ impl ReadAlongQuery {
             Self::PositionPage(p) => Result::PositionPage(doc.position_page(&p)),
             Self::PageStart(p) => Result::PageStart(doc.page_start(p)),
             Self::PassageRects { page, range } => Result::PassageRects(doc.passage_rects(page, &range)),
-            Self::Resolve { clip, next } => {
-                Result::Resolve(crate::readalong::resolver::resolve(doc, &clip, next.as_slice()))
+            Self::Passage { overlays, clip } => Result::Passage(
+                crate::readalong::resolver::passage(doc, &overlays, clip)
+                    .map(|range| Passage { pages: crossing::pages(doc, &range), range }),
+            ),
+            Self::FindOnPage { overlays, page } => {
+                Result::Found(crate::readalong::lookup::on_or_after_page(doc, &overlays, page))
+            }
+            Self::FindSelected { overlays, range } => {
+                Result::Found(crate::readalong::lookup::selected(doc, &overlays, &range))
             }
         }
     }
@@ -1458,6 +1491,8 @@ fn schedule(
                     | Command::Image(_)
                     | Command::Opening(_)
                     | Command::Search { .. }
+                    // Read along marks the shown page or turns from it.
+                    | Command::ReadAlong { .. }
             )
         });
         if let Some(i) = yields_to {

@@ -502,6 +502,7 @@ impl Reader {
             && self.selection.selected.is_none()
             && !self.selection.extending
             && self.search_bar.is_none()
+            && self.narration.book.bar.is_none()
             && !self.layout.busy()
             && self.shown.as_ref().is_some_and(|p| (p.generation, p.number) == card.here)
     }

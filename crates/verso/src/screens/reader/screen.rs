@@ -138,6 +138,15 @@ impl Screen for Reader {
         if !matches!(self.overlay, Overlay::Contents(_) | Overlay::Search(_) | Overlay::Highlights(_)) {
             self.draw_page(cx);
         }
+        self.close_covered_bar();
+        if !self.selection.extending
+            && let Some(state) = self.narration.book.bar
+            && self.shown.is_some()
+        {
+            let geometry = self.page_geometry(t.dpi);
+            let view = self.narration_view();
+            self.narration.controls.draw(cx, &view, state, geometry.bottom_bar, self.screen);
+        }
         self.back_rect = Rect::default();
         if self.back_visible() {
             // Over the bottom margin, where the search bar sits.
@@ -526,7 +535,15 @@ impl Screen for Reader {
         self.track_reading(Moment::now());
         self.sync_presented(Instant::now());
     }
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    fn audio_played(&mut self, _cx: &mut EventCx) {
+        self.narration_request(crate::readalong::worker::Request::Poll);
+    }
     fn set_covered(&mut self, covered: bool) {
+        // A Follow turn may have waited for this.
+        if self.covered && !covered && self.narration.book.session.is_some() {
+            self.worker.waker().wake();
+        }
         self.covered = covered;
         if covered {
             self.stats.pause(Moment::now());
@@ -552,6 +569,7 @@ impl Screen for Reader {
             log::error!("saving before sleep: {e:#}");
         }
         self.sync_sleep();
+        self.sleep_narration();
         // Sleep interrupts reading; after wake the bars show the new time.
         self.bars.sampler.reset();
         self.bars.live_due = true;

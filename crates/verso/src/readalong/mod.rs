@@ -1,5 +1,11 @@
-//! EPUB media-overlay detection, timing and exact DOM passage resolution.
+//! EPUB media-overlay detection, timing, exact DOM passage resolution and
+//! playback.
 
+pub mod coordinator;
+pub mod crossing;
+pub mod extract;
+pub mod lookup;
 pub mod overlays;
 pub mod resolver;
-mod timeline;
+pub mod timeline;
+pub mod worker;

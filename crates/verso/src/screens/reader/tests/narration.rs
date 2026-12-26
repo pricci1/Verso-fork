@@ -1,0 +1,415 @@
+//! Read along's mark and Follow, against a stand-in playback session: the
+//! test plays the parts of `verso-readalong` and `verso-book`.
+
+use super::*;
+use crate::document::TextRange;
+use crate::document::thread::{Passage, ReadAlongQuery, ReadAlongResult};
+use crate::readalong::coordinator::{State, Status};
+use crate::readalong::crossing::Pages;
+use crate::readalong::overlays::{Clip, Overlays};
+use crate::readalong::timeline::Timeline;
+use crate::readalong::worker::{Request, Session, Update};
+use std::sync::mpsc;
+
+/// What the reader last asked `verso-book` for.
+#[derive(Debug, PartialEq)]
+enum Asked {
+    Passage(usize),
+    Rects(usize),
+    Page(usize),
+    /// The clip to start at from this page.
+    FindOnPage(usize),
+    /// The clip holding the selection that starts here.
+    FindSelected(Position),
+}
+
+struct Book {
+    r: Reader,
+    theme: Theme,
+    commands: mpsc::Receiver<Command>,
+    requests: mpsc::Receiver<(u64, Request)>,
+    updates: mpsc::Sender<Update>,
+    status: Status,
+    crossed: usize,
+    answered: u64,
+    /// Every request playback got.
+    sent: Vec<Request>,
+    /// The ID of the newest `verso-book` query.
+    query: u64,
+    /// The rectangles redrawn without a page refresh.
+    marked: Vec<Rect>,
+}
+
+impl Book {
+    /// Four passages in one audio file, on a 10-page book open at page 0.
+    fn new(name: &str) -> Self {
+        let (mut r, commands) = test_reader(name);
+        r.pages = 10;
+        r.layout = LayoutState::Idle { trying: false };
+        r.shown = Some(test_page(1, 0));
+        let clips = [(0.0, 1.0), (1.0, 2.0), (2.0, 4.0), (4.0, 5.0)];
+        let clips = clips.iter().enumerate().map(|(i, &(clip_begin, clip_end))| Clip {
+            text_path: "text.xhtml".into(),
+            text_fragment: i.to_string(),
+            spine_index: 0,
+            audio_path: "a.wav".into(),
+            clip_begin,
+            clip_end,
+        });
+        let overlays =
+            Overlays { timeline: Timeline::new(clips.collect()).unwrap(), content_hash: [0; 32], skipped_clips: 0 };
+        let (session, requests, updates) = Session::stub();
+        r.narration.book.overlays = Some(Arc::new(overlays));
+        r.narration.book.session = Some(Rc::new(session));
+        Self {
+            r,
+            theme: Theme::for_dpi(150),
+            commands,
+            requests,
+            updates,
+            status: Status::default(),
+            crossed: 0,
+            answered: 0,
+            sent: Vec::new(),
+            query: 0,
+            marked: Vec::new(),
+        }
+    }
+
+    fn event(&mut self, f: impl FnOnce(&mut Reader, &mut EventCx)) {
+        let r = &mut self.r;
+        let (updates, _) = refreshes(&self.theme, |cx| f(r, cx));
+        let screen = Rect::new(0, 0, 600, 800);
+        self.marked.extend(updates.iter().filter(|u| u.mode == RefreshMode::Ui && u.rect != screen).map(|u| u.rect));
+    }
+
+    /// The worker answers everything it was sent with the current status.
+    fn report(&mut self) {
+        for (id, request) in self.requests.try_iter() {
+            self.answered = id;
+            self.sent.push(request);
+        }
+        let update = Update { status: self.status.clone(), crossed: self.crossed, done: self.answered };
+        self.updates.send(update).unwrap();
+        self.event(|r, cx| r.update_narration(cx));
+    }
+
+    fn play(&mut self, state: State, clip: Option<usize>, crossed: usize) {
+        (self.status.state, self.status.clip, self.crossed) = (state, clip, crossed);
+        self.report();
+    }
+
+    fn asked(&mut self) -> Vec<Asked> {
+        let mut asked = Vec::new();
+        for command in self.commands.try_iter() {
+            match command {
+                Command::ReadAlong { id, query, .. } => {
+                    self.query = id;
+                    match query {
+                        ReadAlongQuery::Passage { clip, .. } => asked.push(Asked::Passage(clip)),
+                        ReadAlongQuery::PassageRects { page, .. } => asked.push(Asked::Rects(page)),
+                        ReadAlongQuery::FindOnPage { page, .. } => asked.push(Asked::FindOnPage(page)),
+                        ReadAlongQuery::FindSelected { range, .. } => asked.push(Asked::FindSelected(range.start)),
+                        _ => panic!("unexpected query"),
+                    }
+                }
+                // Other pages are asked for ahead of time.
+                Command::Page { number, .. } if number == self.r.target => asked.push(Asked::Page(number)),
+                _ => {}
+            }
+        }
+        asked
+    }
+
+    fn reply(&mut self, result: ReadAlongResult) {
+        let (generation, id) = (self.r.cache.generation, self.query);
+        self.event(|r, cx| r.receive(Reply::ReadAlong { generation, id, result }, cx));
+    }
+
+    /// The passage's text is found on these pages.
+    fn passage(&mut self, first: usize, breaks: &[(f64, usize)]) {
+        let last = breaks.last().map_or(first, |b| b.1);
+        let range = TextRange { start: Position("a".into()), end: Position("b".into()) };
+        let pages = Some(Pages { first, last, breaks: breaks.to_vec() });
+        self.reply(ReadAlongResult::Passage(Some(Passage { range, pages })));
+    }
+
+    fn rects(&mut self, y: i32) {
+        self.reply(ReadAlongResult::PassageRects(Some(vec![(Rect::new(80, y, 200, 20), None)])));
+    }
+
+    fn arrive(&mut self, number: usize) {
+        self.event(|r, cx| r.receive(Reply::Page(test_page(1, number)), cx));
+    }
+
+    fn marks(&self) -> Vec<i32> {
+        let page = self.r.shown.as_ref().unwrap();
+        self.r.narration_marks((page.generation, page.number)).iter().map(|r| r.y).collect()
+    }
+
+    /// Gets clip `clip` playing and marked at `y` on the page it starts on.
+    fn narrate(&mut self, clip: usize, y: i32) {
+        self.play(State::Playing, Some(clip), 0);
+        assert_eq!(self.asked(), [Asked::Passage(clip)]);
+        let page = self.r.shown.as_ref().unwrap().number;
+        self.passage(page, &[]);
+        self.report();
+        assert_eq!(self.asked(), [Asked::Rects(page)]);
+        self.rects(y);
+        assert_eq!(self.marks(), [y]);
+    }
+
+    fn browsing(&self) -> bool {
+        self.r.narration.book.browsing
+    }
+}
+
+#[test]
+fn a_passage_keeps_its_mark_until_the_next_one_is_ready() {
+    let mut book = Book::new("narration-mark");
+    book.narrate(0, 100);
+    book.marked.clear();
+
+    book.play(State::Playing, Some(1), 0);
+    assert_eq!(book.asked(), [Asked::Passage(1)]);
+    assert_eq!(book.marks(), [100]);
+    book.passage(0, &[]);
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(0)]);
+    assert_eq!((book.marks(), book.marked.len()), (vec![100], 0));
+    book.rects(300);
+    assert_eq!(book.marks(), [300]);
+    // Once: the old mark and the new one.
+    assert_eq!(book.marked.iter().map(|r| r.y).collect::<Vec<_>>(), [100, 300]);
+
+    // A passage that can't be read loses the mark; playback goes on.
+    book.marked.clear();
+    book.play(State::Playing, Some(2), 0);
+    assert_eq!(book.asked(), [Asked::Passage(2)]);
+    book.reply(ReadAlongResult::Passage(None));
+    book.report();
+    assert_eq!((book.marks().len(), book.marked.len()), (0, 1));
+    assert_eq!(book.asked(), []);
+    assert!(book.sent.iter().all(|r| !matches!(r, Request::Stop | Request::Pause)));
+
+    // Follow picks up at the next one, fetching its mark before turning.
+    book.play(State::Playing, Some(3), 0);
+    assert_eq!(book.asked(), [Asked::Passage(3)]);
+    book.passage(2, &[]);
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(2)]);
+    book.rects(500);
+    assert_eq!(book.asked(), [Asked::Page(2)]);
+    book.arrive(2);
+    assert_eq!(book.marks(), [500], "the new page shows with its mark");
+    assert!(!book.browsing());
+
+    // Gaps, stop and the end clear it.
+    book.play(State::Playing, None, 0);
+    assert!(book.marks().is_empty());
+}
+
+#[test]
+fn follow_turns_at_crossings_and_a_readers_turn_suspends_it() {
+    let mut book = Book::new("narration-follow");
+    book.play(State::Playing, Some(2), 0);
+    assert_eq!(book.asked(), [Asked::Passage(2)]);
+    // Half the passage is on the next page: its clip runs from 2 to 4 s.
+    book.passage(0, &[(0.5, 1), (0.75, 2)]);
+    book.report();
+    assert!(
+        book.sent.iter().any(|r| matches!(r, Request::Crossings { passage: 2, times } if times == &[3.0, 3.5])),
+        "{:?}",
+        book.sent
+    );
+    assert_eq!(book.asked(), [Asked::Rects(0)]);
+    book.rects(700);
+
+    book.play(State::Playing, Some(2), 1);
+    assert_eq!(book.asked(), [Asked::Rects(1)]);
+    book.rects(100);
+    assert_eq!(book.asked(), [Asked::Page(1)]);
+    book.arrive(1);
+    assert_eq!((book.marks(), book.browsing()), (vec![100], false));
+
+    // Turning ahead within the passage keeps following, without a turn back.
+    book.event(|r, cx| r.step(1, cx));
+    assert_eq!(book.asked(), [Asked::Page(2)]);
+    book.arrive(2);
+    assert_eq!(book.asked(), [Asked::Rects(2)]);
+    book.rects(200);
+    book.play(State::Playing, Some(2), 1);
+    assert_eq!((book.asked(), book.browsing()), (vec![], false));
+
+    // Turning back suspends it, and the crossing no longer turns.
+    book.event(|r, cx| r.step(-1, cx));
+    assert!(book.browsing());
+    assert!(book.r.can_return_to_narration());
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(1)]);
+    book.rects(100);
+    book.play(State::Paused, Some(2), 2);
+    assert_eq!((book.asked(), book.browsing()), (vec![], true));
+
+    // Return goes to the page the estimate gives, not the passage's first.
+    book.r.return_to_narration();
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(2)]);
+    book.rects(200);
+    assert_eq!(book.r.shown.as_ref().unwrap().number, 2);
+    assert_eq!((book.marks(), book.browsing()), (vec![200], false));
+
+    // A turn out of the passage suspends it; stopping resumes following.
+    book.event(|r, cx| r.step(1, cx));
+    book.arrive(3);
+    assert!(book.browsing());
+    book.play(State::Idle, None, 0);
+    assert!(!book.browsing());
+}
+
+#[test]
+fn follow_waits_for_an_open_menu_and_a_relayout_finds_the_passage_again() {
+    let mut book = Book::new("narration-relayout");
+    book.narrate(0, 100);
+
+    book.event(|r, cx| r.menu(cx));
+    book.play(State::Playing, Some(1), 0);
+    assert_eq!(book.asked(), [Asked::Passage(1)]);
+    book.passage(4, &[]);
+    book.report();
+    // No turn under the menu; the passage isn't on this page.
+    assert_eq!(book.asked(), [Asked::Rects(0)]);
+    book.reply(ReadAlongResult::PassageRects(Some(vec![])));
+    assert!(book.marks().is_empty());
+    book.r.overlay = Overlay::None;
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(4)]);
+    book.rects(100);
+    assert_eq!(book.asked(), [Asked::Page(4)]);
+    book.arrive(4);
+
+    // Nor under the Top Drawer or a prompt, which the app draws itself.
+    book.r.set_covered(true);
+    book.play(State::Playing, Some(2), 0);
+    book.asked();
+    book.passage(7, &[]);
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(4)]);
+    book.reply(ReadAlongResult::PassageRects(Some(vec![])));
+    assert_eq!(book.asked(), [], "turned while covered");
+    book.r.set_covered(false);
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(7)]);
+    book.rects(100);
+    assert_eq!(book.asked(), [Asked::Page(7)]);
+    book.arrive(7);
+
+    // Paused, so no new clip will ask: the new layout has to.
+    book.play(State::Paused, Some(2), 0);
+    book.asked();
+    book.r.cache.reset(2);
+    book.r.shown = Some(test_page(2, 7));
+    book.report();
+    assert!(book.marks().is_empty());
+    assert_eq!(book.asked(), [Asked::Passage(2)]);
+    book.passage(6, &[]);
+    book.report();
+    assert_eq!(book.asked(), [Asked::Rects(6)]);
+}
+
+fn frame(r: &mut Reader, theme: &Theme) -> Vec<u8> {
+    use crate::gfx::{Canvas, IconRenderer, TextRenderer};
+    let (mut canvas, mut text, mut icons) = (Canvas::new(600, 800), TextRenderer::new(), IconRenderer::default());
+    let mut hints = vec![];
+    r.draw(&mut DrawCx::english(&mut canvas, &mut text, &mut icons, theme, &mut hints));
+    canvas.gray_data().to_vec()
+}
+
+fn selected() -> crate::document::Selection {
+    crate::document::Selection {
+        range: TextRange { start: Position("word".into()), end: Position("end".into()) },
+        text: "two words".into(),
+        rects: vec![Rect::new(100, 100, 80, 20)],
+        start_page: 0,
+        start_visible: true,
+        end_visible: true,
+        start_rtl: false,
+        end_rtl: false,
+        context: None,
+        offset: None,
+    }
+}
+
+#[test]
+fn the_menu_opens_the_bar_and_only_sleep_and_close_end_playback_with_it() {
+    let mut book = Book::new("narration-bar");
+    book.event(|r, cx| r.menu(cx));
+    let Overlay::Menu(menu) = &book.r.overlay else { panic!("no menu") };
+    let button = menu.read_along_rect().expect("a narrated book's menu").center();
+    tap_at(&mut book.r, &book.theme, button);
+    assert!(matches!(book.r.overlay, Overlay::None) && book.r.narration.book.bar.is_some());
+
+    // Play with nothing loaded starts from the page.
+    draw_reader(&mut book.r, &book.theme);
+    let [play, _, _] = book.r.narration.controls.buttons();
+    tap_at(&mut book.r, &book.theme, play.center());
+    assert_eq!(book.asked(), [Asked::FindOnPage(0)]);
+    book.reply(ReadAlongResult::Found(Some(2)));
+    book.report();
+    assert!(book.sent.iter().any(|r| matches!(r, Request::Start(2))), "{:?}", book.sent);
+
+    // A sheet over the bar closes it; narration goes on.
+    book.play(State::Playing, Some(2), 0);
+    book.sent.clear();
+    // With More open the bar is taller than the menu's panel.
+    book.event(|r, cx| r.on_narration_bar(crate::screens::reader::narration_bar::BarEvent::More, cx));
+    book.event(|r, cx| r.menu(cx));
+    // The first frame under the sheet is already without the bar, so the
+    // panel refreshes once.
+    let first = frame(&mut book.r, &book.theme);
+    book.report();
+    assert!(frame(&mut book.r, &book.theme) == first, "the bar showed under the menu");
+    assert!(book.r.narration.book.bar.is_none());
+    assert!(book.sent.iter().all(|r| matches!(r, Request::Watch(_) | Request::Crossings { .. })), "{:?}", book.sent);
+
+    book.r.on_sleep();
+    book.report();
+    assert!(book.sent.iter().any(|r| matches!(r, Request::Release)));
+    book.r.close().unwrap();
+    book.requests.try_iter().for_each(drop);
+    assert_eq!(book.requests.try_recv().unwrap_err(), mpsc::TryRecvError::Disconnected);
+    remove_store("narration-bar");
+}
+
+#[test]
+fn read_from_here_is_offered_on_the_card_and_passage_bar_of_a_narrated_book() {
+    use crate::screens::dictionary::{SelectionAction, Tab};
+    let mut book = Book::new("narration-from-here");
+    let theme = Theme::for_dpi(150);
+    for card in [true, false] {
+        book.r.selection.selected = Some(selected());
+        book.event(|r, cx| if card { r.lookup("words", Tab::Dictionary, cx) } else { r.open_passage_actions(cx) });
+        let button = match &book.r.overlay {
+            Overlay::Lookup(lookup) => lookup.read_from_here_rect().expect("on the card"),
+            Overlay::SelectionActions(bar) => bar.cell(SelectionAction::ReadFromHere),
+            _ => panic!("nothing opened"),
+        };
+        tap_at(&mut book.r, &theme, button.center());
+        assert!(matches!(book.r.overlay, Overlay::None) && book.r.selection.selected.is_none());
+        assert_eq!(book.asked(), [Asked::FindSelected(Position("word".into()))]);
+        book.reply(ReadAlongResult::Found(Some(3)));
+        book.report();
+        assert!(matches!(book.sent.pop(), Some(Request::Start(3))), "{:?}", book.sent);
+    }
+
+    // Without narration neither the menu nor the card offers it.
+    book.r.narration.book.overlays = None;
+    book.event(|r, cx| r.menu(cx));
+    let Overlay::Menu(menu) = &book.r.overlay else { panic!("no menu") };
+    assert_eq!(menu.read_along_rect(), None);
+    book.r.selection.selected = Some(selected());
+    book.event(|r, cx| r.lookup("words", Tab::Dictionary, cx));
+    let Overlay::Lookup(lookup) = &book.r.overlay else { panic!("no card") };
+    assert_eq!(lookup.read_from_here_rect(), None);
+    remove_store("narration-from-here");
+}

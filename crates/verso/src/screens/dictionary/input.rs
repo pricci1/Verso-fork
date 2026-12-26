@@ -231,6 +231,11 @@ impl Lookup {
                 self.cycle(1);
             }
         }
+        if let Some(read) = &mut self.read_from_here
+            && read.on_gesture(g)
+        {
+            return Some(LookupEvent::ReadFromHere);
+        }
         let [highlight, note, search, extend] = &mut self.actions;
         match highlight.on_gesture_or_hold(g) {
             Some(PressEvent::LongPress) => return Some(LookupEvent::PickStyle),

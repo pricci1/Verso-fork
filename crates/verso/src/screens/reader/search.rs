@@ -1058,13 +1058,7 @@ impl Reader {
             BarEvent::Next => self.open_hit(next_hit(&self.search), false, cx),
             BarEvent::Results => self.open_search(None, cx),
             BarEvent::Return => self.return_to_origin(cx),
-            BarEvent::Close => {
-                self.search.origin = None;
-                self.search_bar = None;
-                self.highlight = None;
-                self.highlight_pending = None;
-                self.highlight_found = None;
-            }
+            BarEvent::Close => self.close_search_bar(),
             BarEvent::Fold | BarEvent::Unfold => {
                 if let Some(bar) = &mut self.search_bar {
                     bar.set_folded(matches!(event, BarEvent::Fold));
@@ -1083,6 +1077,14 @@ impl Reader {
         self.highlight_pending = None;
         self.highlight_found = None;
         self.search.start(query, self.cache.generation, &self.worker);
+    }
+    /// The search bar's ✕, and the narration bar taking its place.
+    pub(super) fn close_search_bar(&mut self) {
+        self.search.origin = None;
+        self.search_bar = None;
+        self.highlight = None;
+        self.highlight_pending = None;
+        self.highlight_found = None;
     }
     pub(super) fn on_search(&mut self, event: SearchEvent, cx: &mut EventCx) {
         match event {

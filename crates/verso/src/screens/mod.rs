@@ -118,6 +118,8 @@ pub struct RelayoutState {
     pub in_stats: Option<stats::Resume>,
     /// First-time setup was open on top, on this page.
     pub setup: Option<setup::SetupResume>,
+    /// The open book's detection and playback, which go on through the turn.
+    pub narration: Option<reader::NarrationCarried>,
     /// The last book generation used, so the reopened book's replies never
     /// mix with ones still on their way to the old reader.
     pub book_generation: u64,
@@ -246,6 +248,10 @@ pub trait Screen {
 
     /// The screen pushed over this one closed; this one is on top again.
     fn on_return(&mut self, _cx: &mut EventCx) {}
+
+    /// The headless script let narration play on.
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    fn audio_played(&mut self, _cx: &mut EventCx) {}
 
     /// The screen is being popped or dropped without a rebuild: leaving it.
     fn on_leave(&mut self) {}

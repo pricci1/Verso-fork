@@ -5,8 +5,9 @@
 //! start screen (`settings/<page>` opens a settings page over the list, as
 //! `settings/dark-mode`); `--tap x,y`, `--press x,y` (finger down, not lifted) and
 //! `--swipe x1,y1,x2,y2`, `--key next|prev` (a page-turn button),
-//! `--settle` (a second for background work) and `--sleep` (the power
-//! button; all repeatable, played in order) run first. `--hold` keeps the
+//! `--settle` (a second for background work), `--play <seconds>` (debug
+//! builds: narration plays on) and `--sleep` (the power button; all
+//! repeatable, played in order) run first. `--hold` keeps the
 //! headless run going after them until it is stopped (browser captures of
 //! the Wi-Fi transfer page).
 //! `--device pw6` (or another preset: `basic-167`, `oasis3`, `colorsoft`,
@@ -232,6 +233,11 @@ fn parse_args() -> Result<Options> {
                 opts.script.push(ScriptStep::Swipe(Point::new(v[0], v[1]), Point::new(v[2], v[3])));
             }
             "--settle" => opts.script.push(ScriptStep::Settle),
+            #[cfg(all(feature = "desktop", debug_assertions))]
+            "--play" => {
+                let seconds: f64 = args.next().context("--play needs a number of seconds")?.parse()?;
+                opts.script.push(ScriptStep::Play(Duration::try_from_secs_f64(seconds)?));
+            }
             "--sleep" => opts.script.push(ScriptStep::Sleep),
             "--hold" => opts.script.push(ScriptStep::Hold),
             other => bail!("unknown argument {other:?} (see the top of main.rs)"),
@@ -400,6 +406,7 @@ fn run() -> Result<i32> {
         .with_keeps_light(model.keeps_light)
         .with_page_animation(model.page_animation);
     store.set_orientation_shown(orientation);
+    readalong::extract::clear_leftovers(store.readalong_cache());
     // Where people put sleep pictures, over USB or the Files tab.
     if let Err(e) = std::fs::create_dir_all(store.sleep_dir()) {
         log::warn!("creating {}: {e}", store.sleep_dir().display());
@@ -738,6 +745,8 @@ fn run() -> Result<i32> {
             match event {
                 None => break,
                 Some(Event::Background) => app.on_background(),
+                #[cfg(all(feature = "desktop", debug_assertions))]
+                Some(Event::Play(played)) => app.play_audio(played),
                 Some(Event::TextInput { input, repeat }) => {
                     if !app.on_text_input(&input) {
                         platform.unhandled_text_input(&input, repeat);
@@ -899,6 +908,8 @@ fn run() -> Result<i32> {
     let code = app.exit_code();
     // Screens let go of Wi-Fi as they close; a switch that starts still finishes.
     drop(app);
+    // Their narration stopped with them: its files go before the process does.
+    readalong::worker::join_all();
     // Quitting queued the open book's page; let the sync thread save it.
     // A request already waiting on the network isn't waited for.
     if let Some(sync) = store.sync_started()

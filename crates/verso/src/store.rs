@@ -1317,6 +1317,11 @@ impl Store {
     pub fn root(&self) -> PathBuf {
         self.root.clone()
     }
+    /// Where Read along extracts the audio playing now, on disk beside the
+    /// data folder (`verso/cache/readalong` on the Kindle).
+    pub fn readalong_cache(&self) -> PathBuf {
+        self.root.parent().unwrap_or(&self.root).join("cache").join("readalong")
+    }
     pub fn wordforms_dir(&self) -> PathBuf {
         self.wordforms.clone()
     }

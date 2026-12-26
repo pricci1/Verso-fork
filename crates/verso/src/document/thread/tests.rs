@@ -213,12 +213,14 @@ fn prefetches_yield_to_turns_and_to_commands_behind_them() {
         query: SelectionQuery::Word(Point::new(10, 10)),
     };
     let link = Command::Link(LinkRequest { generation: 5, page: 3, link: 0, id: 2 });
+    let narration = Command::ReadAlong { generation: 5, id: 3, query: ReadAlongQuery::PageStart(3) };
     type GoesFirst = fn(&Command) -> bool;
-    let rows: [(Vec<Command>, GoesFirst); 4] = [
+    let rows: [(Vec<Command>, GoesFirst); 5] = [
         (vec![Command::Close], |c| matches!(c, Command::Close)),
         (vec![layout(6), layout(7)], |c| matches!(c, Command::Layout { generation: 7, .. })),
         (vec![select], |c| matches!(c, Command::Select { request: SelectionRequest { id: 1, .. }, .. })),
         (vec![link], |c| matches!(c, Command::Link(LinkRequest { id: 2, .. }))),
+        (vec![narration], |c| matches!(c, Command::ReadAlong { id: 3, .. })),
     ];
     for (behind, first) in rows {
         tx.send(page(4, true)).unwrap();

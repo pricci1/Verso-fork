@@ -31,6 +31,8 @@ pub enum SelectionAction {
     HighlightAs(Mark),
     Note,
     Extend,
+    /// Narrate from the passage, in a narrated book.
+    ReadFromHere,
 }
 
 /// The bar's cells, left to right; the first is the primary action.
@@ -44,13 +46,19 @@ const SELECTION_ACTIONS: [(Icon, &str, SelectionAction); 7] = [
     (Icon::Extend, "lookup-bar-extend", SelectionAction::Extend),
 ];
 
-const CELLS: usize = SELECTION_ACTIONS.len();
+/// The eighth cell, in a narrated book.
+const READ_FROM_HERE: (Icon, &str, SelectionAction) =
+    (Icon::Headphones, "lookup-bar-read-from-here", SelectionAction::ReadFromHere);
 
 /// The actions for a selected passage: a floating card of seven cells beside
-/// the selection, in the pop-up menu's style, leaving the page open.
+/// the selection, in the pop-up menu's style, leaving the page open. With
+/// Read from here it is wider, or two rows of four where eight cells would be
+/// narrower than seven are.
 pub struct SelectionActions {
     rect: Rect,
-    cells: [Rect; CELLS],
+    cells: Vec<Rect>,
+    actions: Vec<SelectionAction>,
+    icons: Vec<Icon>,
     /// The passage is too long for Wikipedia: Wiki is gray and ignores taps.
     long: bool,
     pressed: Option<usize>,
@@ -60,16 +68,25 @@ pub struct SelectionActions {
     /// In place of the cells after a long-press on Highlight.
     picker: Option<StylePicker>,
     /// The cells' labels, in the language the bar was built in.
-    labels: [std::borrow::Cow<'static, str>; CELLS],
+    labels: Vec<std::borrow::Cow<'static, str>>,
 }
 impl SelectionActions {
     /// Below `selection` (the passage's bounding box) if there's room,
     /// otherwise above it, leaving room for the handles; a passage that
     /// fills the page gets the bar at the bottom margin.
-    pub fn new(t: &Theme, screen: Rect, selection: Rect, text: &str, l10n: L10n) -> Self {
+    pub fn new(t: &Theme, screen: Rect, selection: Rect, text: &str, narrated: bool, l10n: L10n) -> Self {
         let m = t.margin;
-        let w = (screen.w - 2 * m).min(t.mm(115.0));
-        let h = t.mm(11.5);
+        let shown: Vec<_> = SELECTION_ACTIONS.into_iter().chain(narrated.then_some(READ_FROM_HERE)).collect();
+        let seven = (screen.w - 2 * m).min(t.mm(115.0));
+        let count = shown.len() as i32;
+        let wide = (seven - 2 * t.border) / SELECTION_ACTIONS.len() as i32 * count + 2 * t.border;
+        let (w, cols) = match narrated {
+            false => (seven, count),
+            true if wide <= screen.w - 2 * m => (wide, count),
+            true => (seven, count / 2),
+        };
+        let rows = count / cols;
+        let h = rows * (t.mm(11.5) - 2 * t.border) + 2 * t.border;
         let clearance = t.mm(4.5);
         let x = (selection.center().x - w / 2).clamp(screen.x + m, screen.right() - m - w);
         let (below, above) = (selection.bottom() + clearance, selection.y - clearance - h);
@@ -82,22 +99,28 @@ impl SelectionActions {
         };
         let rect = Rect::new(x, y, w, h);
         let inner = rect.inset(t.border);
-        let cell_w = inner.w / CELLS as i32;
-        let cells = std::array::from_fn(|i| {
-            let x = inner.x + i as i32 * cell_w;
-            // The last cell takes the rounding remainder.
-            let w = if i + 1 == CELLS { inner.right() - x } else { cell_w };
-            Rect::new(x, inner.y, w, inner.h)
-        });
+        let (cell_w, cell_h) = (inner.w / cols, inner.h / rows);
+        let cells = (0..count)
+            .map(|i| {
+                let (col, row) = (i % cols, i / cols);
+                let (x, y) = (inner.x + col * cell_w, inner.y + row * cell_h);
+                // The last cell of each row and column takes the remainder.
+                let w = if col + 1 == cols { inner.right() - x } else { cell_w };
+                let h = if row + 1 == rows { inner.bottom() - y } else { cell_h };
+                Rect::new(x, y, w, h)
+            })
+            .collect();
         Self {
             rect,
             cells,
+            actions: shown.iter().map(|&(_, _, action)| action).collect(),
+            icons: shown.iter().map(|&(icon, ..)| icon).collect(),
             long: too_long(text),
             pressed: None,
             press: Press::default(),
             outside: false,
             picker: None,
-            labels: SELECTION_ACTIONS.map(|(_, key, _)| l10n.t(key)),
+            labels: shown.iter().map(|&(_, key, _)| l10n.t(key)).collect(),
         }
     }
     fn label_style(t: &Theme) -> TextStyle {
@@ -117,8 +140,8 @@ impl SelectionActions {
     pub(crate) fn label_fits(&self, t: &Theme, text: &mut crate::gfx::TextRenderer) -> Vec<(String, i32, i32)> {
         self.labels
             .iter()
-            .zip(self.cells)
-            .map(|(label, cell)| {
+            .zip(&self.cells)
+            .map(|(label, &cell)| {
                 let style = Self::fitted_style(t, text, label, cell);
                 (label.to_string(), text.width(label, style).ceil() as i32, Self::label_width(t, cell))
             })
@@ -140,7 +163,7 @@ impl SelectionActions {
         self.picker.as_ref()
     }
     fn enabled(&self, i: usize) -> bool {
-        !self.long || SELECTION_ACTIONS[i].2 != SelectionAction::Wikipedia
+        !self.long || self.actions[i] != SelectionAction::Wikipedia
     }
     /// The area the bar covers, including its shadow.
     pub fn bounds(&self, t: &Theme) -> Rect {
@@ -149,7 +172,7 @@ impl SelectionActions {
     /// Where each action is, for tests.
     #[cfg(test)]
     pub(crate) fn cell(&self, action: SelectionAction) -> Rect {
-        let i = SELECTION_ACTIONS.iter().position(|(_, _, a)| *a == action).expect("an action of the bar");
+        let i = self.actions.iter().position(|&a| a == action).expect("an action of the bar");
         self.cells[i]
     }
     fn radius(t: &Theme) -> f32 {
@@ -178,7 +201,7 @@ impl SelectionActions {
             return g.ends_touch().then_some(SelectionAction::Dismiss);
         }
         let i = self.pressed?;
-        let action = SELECTION_ACTIONS[i].2;
+        let action = self.actions[i];
         let event = match self.press.on_gesture(g, self.cells[i]) {
             // While the finger is still down, like a long-press on a book;
             // the press ends, so lifting it does nothing more.
@@ -196,18 +219,21 @@ impl SelectionActions {
         event
     }
     /// Fills a cell, rounding only the corners that lie in the card's.
-    fn fill_cell(cx: &mut DrawCx, i: usize, r: Rect, gray: u8) {
+    fn fill_cell(&self, cx: &mut DrawCx, r: Rect, gray: u8) {
         let t = cx.theme;
-        if i != 0 && i + 1 != CELLS {
-            cx.fill(r, gray);
-            return;
-        }
         let radius = Self::radius(t) - t.border as f32;
         cx.canvas.fill_rounded_rect(r, radius, gray);
+        let inner = self.rect.inset(t.border);
         let c = (radius.ceil() as i32).min(r.w / 2).min(r.h / 2);
-        let x = if i == 0 { r.right() - c } else { r.x };
-        cx.fill(Rect::new(x, r.y, c, c), gray);
-        cx.fill(Rect::new(x, r.bottom() - c, c, c), gray);
+        for (left, top) in [(true, true), (false, true), (true, false), (false, false)] {
+            let outer_x = if left { r.x == inner.x } else { r.right() == inner.right() };
+            let outer_y = if top { r.y == inner.y } else { r.bottom() == inner.bottom() };
+            if !(outer_x && outer_y) {
+                let x = if left { r.x } else { r.right() - c };
+                let y = if top { r.y } else { r.bottom() - c };
+                cx.fill(Rect::new(x, y, c, c), gray);
+            }
+        }
     }
     pub fn draw(&self, cx: &mut DrawCx) {
         let t = cx.theme;
@@ -222,12 +248,13 @@ impl SelectionActions {
         let label_style = Self::label_style(t);
         let (icon, gap) = (t.icon_small, t.mm(0.9));
         let label_h = label_style.line_height().ceil() as i32;
-        for (i, ((glyph, _, _), cell)) in SELECTION_ACTIONS.iter().zip(self.cells).enumerate() {
+        let inner = self.rect.inset(t.border);
+        for (i, (&glyph, &cell)) in self.icons.iter().zip(&self.cells).enumerate() {
             let primary = i == 0;
             let pressed = self.pressed == Some(i) && self.press.is_down();
             // Pressed cells invert, like buttons.
             let fg = if primary != pressed {
-                Self::fill_cell(cx, i, cell, INK_FILL);
+                self.fill_cell(cx, cell, INK_FILL);
                 PAPER
             } else if self.enabled(i) {
                 INK
@@ -237,11 +264,15 @@ impl SelectionActions {
             if pressed {
                 cx.hint(cell, RefreshMode::Fast);
             }
-            if i > 1 {
+            // No line beside the filled primary cell.
+            if i != 1 && cell.x > inner.x {
                 cx.fill(Rect::new(cell.x - t.hairline / 2, cell.y, t.hairline, cell.h), LINE);
             }
+            if cell.y > inner.y {
+                cx.fill(Rect::new(cell.x, cell.y - t.hairline / 2, cell.w, t.hairline), LINE);
+            }
             let top = cell.y + (cell.h - icon - gap - label_h) / 2;
-            cx.icon(*glyph, Rect::new(cell.x, top, cell.w, icon), icon, fg);
+            cx.icon(glyph, Rect::new(cell.x, top, cell.w, icon), icon, fg);
             let text = Rect::new(cell.x + t.mm(0.5), top + icon + gap, Self::label_width(t, cell), label_h);
             let style = Self::fitted_style(t, cx.text, &self.labels[i], cell);
             cx.line(&self.labels[i], style.gray(fg), text, HAlign::Center);

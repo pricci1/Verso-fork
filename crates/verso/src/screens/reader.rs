@@ -5,7 +5,8 @@
 //! (highlights, notes, bookmarks), `reading_mark` (temporary margin dot),
 //! `menu_sync` (menu and text sheets), `lookup`, `search`, `offer` (the card
 //! offering KOReader's or the server's newer position), `server_sync`
-//! (progress sync's triggers) and `lifecycle`; `rg -n '^//!'` lists the rest.
+//! (progress sync's triggers), `readalong`, `narration_bar` and `lifecycle`;
+//! `rg -n '^//!'` lists the rest.
 mod annotations;
 pub(super) mod bars;
 mod book_language;
@@ -18,6 +19,7 @@ mod lifecycle;
 mod lookup;
 mod marks;
 mod menu_sync;
+mod narration_bar;
 mod offer;
 mod paging;
 mod readalong;
@@ -68,6 +70,7 @@ use end::{EndEvent, EndSheet};
 use image_viewer::ImageViewer;
 use layout::{LayoutEvent, LayoutView};
 use menu_sync::{notes_numbering_for, page_numbering_for, stable_pages};
+pub use readalong::Carried as NarrationCarried;
 use search::{Origin, SearchBar, SearchView, Session};
 use selection::SelectionState;
 use std::rc::Rc;
@@ -163,9 +166,7 @@ pub struct Reader {
     book_path: Option<std::path::PathBuf>,
     /// The book as progress sync may name it to the server.
     sync_details: crate::sync::Details,
-    overlay_detection: Option<readalong::Detection>,
-    readalong: Option<crate::readalong::overlays::Overlays>,
-    narration: readalong::Narration,
+    narration: readalong::ReadAlong,
     /// When to open the dictionaries' indexes in the background: a moment
     /// after the first page is on screen, once per open book.
     dictionary_prepare_at: Option<Instant>,
@@ -528,9 +529,7 @@ impl Reader {
             comic_progression: None,
             book_path: None,
             sync_details: crate::sync::Details::default(),
-            overlay_detection: None,
-            readalong: None,
-            narration: readalong::Narration::default(),
+            narration: readalong::ReadAlong::default(),
             dictionary_prepare_at: None,
             search: Session::default(),
             search_bar: None,

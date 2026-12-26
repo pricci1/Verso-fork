@@ -382,7 +382,7 @@ impl Lookup {
             } else if let Some(row) = &self.size_row {
                 row.draw(cx);
             } else {
-                for b in &self.actions {
+                for b in self.actions.iter().chain(&self.read_from_here) {
                     b.draw(cx);
                 }
             }

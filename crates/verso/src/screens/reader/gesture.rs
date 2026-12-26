@@ -3,6 +3,7 @@
 //! the previous screen stays up while a book opens; `on_footer` and
 //! `open_layout` serve the footer hold and the menu's Layout button.
 use super::draw::bar_data;
+use super::narration_bar;
 use super::*;
 
 impl Reader {
@@ -127,6 +128,22 @@ impl Reader {
                         self.commit_turn(cx);
                     }
                     self.on_bar(event, cx);
+                }
+                return Action::None;
+            }
+        }
+        if matches!(self.overlay, Overlay::None)
+            && !self.selection.extending
+            && let Some(state) = self.narration.book.bar
+        {
+            let (owned, event) = self.narration.controls.on_gesture(&g, state);
+            if owned {
+                cx.redraw(); // pressed feedback
+                if let Some(event) = event {
+                    if self.pending_turn {
+                        self.commit_turn(cx);
+                    }
+                    self.on_narration_bar(event, cx);
                 }
                 return Action::None;
             }
@@ -338,6 +355,7 @@ impl Reader {
                         LookupEvent::HighlightAs(mark) => self.save_highlight(Some(mark), cx),
                         LookupEvent::Note => self.note_selection(cx),
                         LookupEvent::Search(query) => self.open_search(Some(&query), cx),
+                        LookupEvent::ReadFromHere => self.read_from_selection(),
                         LookupEvent::Extend => {
                             self.selection.extend();
                             self.extension = Some(annotations::ExtendBar::new(cx.theme, self.screen, cx.l10n, false));
@@ -380,6 +398,7 @@ impl Reader {
                     }
                     Some(SelectionAction::HighlightAs(mark)) => self.save_highlight(Some(mark), cx),
                     Some(SelectionAction::Note) => self.note_selection(cx),
+                    Some(SelectionAction::ReadFromHere) => self.read_from_selection(),
                     Some(SelectionAction::Extend) => {
                         self.selection.extend();
                         self.extension = Some(annotations::ExtendBar::new(cx.theme, self.screen, cx.l10n, false));
@@ -452,6 +471,7 @@ impl Reader {
                     Some(MenuEvent::Close) => self.overlay = Overlay::None,
                     Some(MenuEvent::Contents) => self.open_contents(cx.theme),
                     Some(MenuEvent::Search) => self.open_search(None, cx),
+                    Some(MenuEvent::ReadAlong) => self.open_narration_bar(cx),
                     Some(MenuEvent::Bookmark) => self.toggle_bookmark(false, true, cx),
                     Some(MenuEvent::Notes) => self.open_highlights(None, cx),
                     Some(MenuEvent::Text) if self.pdf.is_some() => self.page_view(cx.theme),
@@ -732,6 +752,10 @@ impl Reader {
                     {
                         if self.pending_turn {
                             self.commit_turn(cx);
+                        }
+                        if self.narration.book.bar.is_some_and(|b| b.folded) {
+                            self.on_narration_bar(narration_bar::BarEvent::Unfold, cx);
+                            return Action::None;
                         }
                         // A folded search bar takes the whole edge, so
                         // missing its tap areas doesn't open the menu.

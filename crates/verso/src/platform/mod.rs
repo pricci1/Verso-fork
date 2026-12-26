@@ -11,6 +11,7 @@ use crate::gfx::{Canvas, ColorMode};
 
 #[cfg_attr(not(feature = "kindle"), allow(dead_code))]
 pub mod ambient;
+pub mod audio;
 pub mod awake;
 pub mod bluetooth;
 #[cfg(feature = "desktop")]
@@ -349,6 +350,9 @@ pub struct Touch {
 #[allow(dead_code)] // System events are produced by the Kindle backend.
 pub enum Event {
     Touch(Touch),
+    /// A script let narration play for this long.
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    Play(Duration),
     TextInput {
         input: TextInput,
         repeat: bool,
@@ -711,6 +715,9 @@ impl std::fmt::Display for FrameCheck {
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))] // screenshots are simulator-only
 pub enum ScriptStep {
     Text(TextInput),
+    /// Lets the headless simulator's player play on for this long.
+    #[cfg(all(feature = "desktop", debug_assertions))]
+    Play(Duration),
     /// A page-turn button press.
     Key(KeyAction),
     Tap(Point),
@@ -731,14 +738,20 @@ pub enum ScriptStep {
 
 /// A platform without a window that plays `script`, saves what's on its
 /// "screen" to `path` as a PNG after every update, and then quits.
-/// `device`: the simulator preset from `--device`.
+/// `device`: the simulator preset from `--device`. It plays no sound:
+/// narration runs on a scripted clock, or with `VERSO_SIM_AUDIO=mpv` on mpv.
 pub fn open_headless(
     path: &std::path::Path,
     script: Vec<ScriptStep>,
     device: Option<&str>,
 ) -> Result<Box<dyn Platform>> {
     #[cfg(feature = "desktop")]
-    return Ok(Box::new(headless::Headless::new(path, script, sim_device(device)?)?));
+    {
+        if std::env::var_os("VERSO_SIM_AUDIO").is_none_or(|player| player != "mpv") {
+            audio::use_script();
+        }
+        Ok(Box::new(headless::Headless::new(path, script, sim_device(device)?)?))
+    }
     #[cfg(not(feature = "desktop"))]
     {
         let _ = (path, script, device);

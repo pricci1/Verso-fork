@@ -55,12 +55,8 @@ impl Reader {
             let line = t.mm(0.2).max(1);
             let line = if cx.canvas.mode() == crate::gfx::ColorMode::Color32 { line * 3 / 2 } else { line };
             crate::document::thread::Paint::draw(&page.painted, cx.canvas, line);
-            if self.narration.page == Some((page.generation, page.number))
-                && page.generation == self.cache.generation
-                && !self.layout.busy()
-                && !self.layout.trying()
-            {
-                for &rect in &self.narration.marks {
+            if page.generation == self.cache.generation && !self.layout.busy() && !self.layout.trying() {
+                for &rect in self.narration_marks((page.generation, page.number)) {
                     cx.canvas.fill_rect(rect, INK);
                 }
             }

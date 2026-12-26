@@ -159,6 +159,8 @@ pub struct Lookup {
     manage: Button,
     /// Highlight, Note, Search, Extend.
     actions: [Button; 4],
+    /// Read from here, a row above the others, for a narrated book.
+    read_from_here: Option<Button>,
     /// In the action strip's place after a long-press on Highlight.
     style_picker: Option<StylePicker>,
     /// The size of definitions, articles and translations.
@@ -308,6 +310,7 @@ impl Lookup {
                 action("lookup-action-search"),
                 action("lookup-action-extend"),
             ],
+            read_from_here: None,
             style_picker: None,
             text_size: TextSize { fixed: None, automatic: 9 },
             size_row: None,
@@ -359,6 +362,15 @@ impl Lookup {
         self.expanded = true;
         self.place(t);
         self
+    }
+    pub fn with_read_from_here(mut self, t: &Theme) -> Self {
+        self.read_from_here = Some(Button::new(self.l10n.t("lookup-action-read-from-here"), ButtonKind::Secondary));
+        self.place(t);
+        self
+    }
+    #[cfg(test)]
+    pub(crate) fn read_from_here_rect(&self) -> Option<Rect> {
+        self.read_from_here.as_ref().map(Button::rect)
     }
     /// Opens with its text at `size`.
     pub fn with_text_size(mut self, size: TextSize) -> Self {
