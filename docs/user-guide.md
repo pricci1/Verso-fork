@@ -382,6 +382,8 @@ If something in front of the server asks for request headers, such as a
 Cloudflare Access service token, add them to the catalogue in the web app:
 tap **Add header** and enter a name and a value, for example
 `CF-Access-Client-Id` and its client ID, then `CF-Access-Client-Secret`.
+Behind Cloudflare Access, enter the catalogue's `https://` address: an
+`http://` one sends the headers in clear text on the first request.
 A catalogue takes up to 8. The Kindle shows how many it has but can't edit
 them. Verso sends them on every catalogue, cover and download request to the
 catalogue's address, and nowhere else, even after a redirect. Values are
@@ -390,7 +392,8 @@ and entered again when the address changes (changing the address on the
 Kindle removes them). Verso refuses headers it sets itself, such as
 `Authorization`, `Host` and `Range`, so a gateway that needs one of those
 won't work. If **Test connection** says a gateway refused Verso, check the
-names and values, and whether the token has expired. An older version of
+names and values, whether the token has expired, and whether your account is
+allowed to use the catalogue. An older version of
 Verso ignores the headers, and removes them if you edit catalogues there.
 
 Verso stores catalogue passwords and header values in plain text on the

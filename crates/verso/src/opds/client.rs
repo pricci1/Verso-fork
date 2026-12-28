@@ -22,8 +22,9 @@
 //! logging, and [`ClientError`]'s `Display` and `Debug` name only the kind
 //! of failure, never its text.
 //!
-//! A refusal that isn't the server's (a gateway's sign-in page, or a
-//! `401`/`403` that no login answers) is [`ClientError::Gateway`].
+//! A refusal that isn't the server's (a sign-in page on another origin, or,
+//! for a catalogue with request headers, a `401`/`403` that no login answers)
+//! is [`ClientError::Gateway`].
 //!
 //! [`CatalogueClient::run`] owns headers and login for both GETs and downloads: it
 //! generates the `Authorization` header for each hop's exact target (so a
@@ -933,7 +934,7 @@ impl CatalogueClient {
                 headers.push(("Authorization", login));
             }
             let answer = send(&current, &headers)?;
-            if is_gateway(&answer, redirects > 0 && !on_origin) {
+            if is_gateway(&answer, !self.auth.headers.is_empty(), redirects > 0 && !on_origin) {
                 return Err(ClientError::Gateway);
             }
             if answer.status == 401 {
@@ -991,22 +992,25 @@ impl CatalogueClient {
 }
 
 /// Whether the answer is a refusal from something in front of the server,
-/// such as an access gateway, rather than the server's own: a `401` asking
-/// for no login this client has (Basic or Digest) with a web page or another
-/// scheme, a `403` that is a web page, or a web page reached by a redirect
-/// that left the catalogue's origin (a sign-in page).
-fn is_gateway(answer: &Answer, redirected_away: bool) -> bool {
+/// such as an access gateway, rather than the server's own: a web page reached
+/// by a redirect that left the catalogue's origin (a sign-in page), or, only
+/// where the catalogue's request headers say there is a gateway, a `401`
+/// asking for no login this client has (Basic or Digest) with a web page or
+/// another scheme, or a `403` that is a web page. Without headers those two
+/// are the server's: calibre-web answers a web page to a user who may not
+/// download.
+fn is_gateway(answer: &Answer, has_headers: bool, redirected_away: bool) -> bool {
     let page =
         answer.content_type.as_deref().and_then(|t| t.get(..9)).is_some_and(|t| t.eq_ignore_ascii_case("text/html"));
     match answer.status {
-        401 => {
+        401 if has_headers => {
             let asked = answer.www_authenticate.as_deref().map(challenges).unwrap_or_default();
             let login = asked
                 .iter()
                 .any(|(scheme, _)| scheme.eq_ignore_ascii_case("basic") || scheme.eq_ignore_ascii_case("digest"));
             !login && (page || !asked.is_empty())
         }
-        403 => page,
+        403 => has_headers && page,
         200 => page && redirected_away,
         _ => false,
     }

@@ -536,6 +536,42 @@ fn a_new_address_drops_the_request_headers() {
     assert!(toast.is_some(), "and says so");
 }
 
+/// A new address whose save fails stays in the editor beside the saved
+/// headers: *Test connection* must not send them there.
+#[test]
+fn a_test_of_an_unsaved_new_address_sends_no_headers() {
+    let server = Server::answering(|_| Http::Ok(feed()));
+    let elsewhere = Server::answering(|_| Http::Ok(feed()));
+    let mut catalog = sample("home");
+    catalog.url = server.url("/opds");
+    catalog.headers = vec![crate::store::CatalogHeader { name: "X-Key".into(), value: "secret".into() }];
+    let (mut screen, _) = editor(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    let mut toast = None;
+    let mut redraw = false;
+    let mut cx = EventCx {
+        theme: &t,
+        screen: SCREEN,
+        l10n: crate::i18n::L10n::default(),
+        now: std::time::Instant::now(),
+        toast: &mut toast,
+        forced: &mut vec![],
+        needs_redraw: &mut redraw,
+        swipe: &mut None,
+        battery: None,
+        dark: false,
+    };
+    // A name over the limit fails the save.
+    screen.page.catalog.name = "x".repeat(MAX_CATALOG_FIELD_BYTES + 1);
+    screen.page.catalog.url = elsewhere.url("/opds");
+    assert!(!screen.page.persist(&mut cx));
+    draw(&mut screen, &t, SCREEN);
+    let test_rect = screen.control("test");
+    tap(&mut screen, &t, SCREEN, test_rect);
+    settle(&mut screen, &t, SCREEN);
+    assert_eq!(elsewhere.request(0).header("x-key"), None);
+}
+
 /// *Remove* deletes the catalogue after its confirmation: Cancel keeps
 /// it, Remove takes it off the list and pops back.
 #[test]

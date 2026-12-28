@@ -243,7 +243,9 @@ fn a_catalogues_headers_go_to_its_origin_only_redirects_and_downloads_included()
 }
 
 /// What a gate answers (Cloudflare Access: a `401` or `403`, or a redirect to
-/// its sign-in page) is told apart from the server's own refusals.
+/// its sign-in page) is told apart from the server's own refusals. Without
+/// request headers a `401` or `403` is the server's: calibre-web answers a
+/// web page to a user who may not download.
 #[test]
 fn a_gates_refusal_is_told_apart_from_the_servers() {
     let html = "Content-Type: text/html; charset=UTF-8\r\n";
@@ -266,7 +268,19 @@ fn a_gates_refusal_is_told_apart_from_the_servers() {
         "/basic" => challenge_basic(),
         _ => Http::Answer(200, html.into(), b"<html>Home</html>".to_vec()),
     });
-    let client = CatalogueClient::new(&server.base, Auth::anonymous(&server.base));
+    let gated = Arc::new(Auth::for_catalog(&crate::store::Catalog {
+        url: server.base.clone(),
+        headers: vec![CatalogHeader { name: "X-Gate".into(), value: "expired".into() }],
+        ..Default::default()
+    }));
+    let plain = CatalogueClient::new(&server.base, Auth::anonymous(&server.base));
+    let plainly = |path: &str| plain.get_feed(&server.url(path), 1024).map(|_| ());
+    assert_eq!(plainly("/sign-in"), Err(ClientError::Gateway), "a sign-in page elsewhere needs no headers to tell");
+    assert_eq!(plainly("/403-page"), Err(ClientError::Forbidden));
+    assert_eq!(plainly("/401-page"), Err(ClientError::Login));
+    assert_eq!(plainly("/401-scheme"), Err(ClientError::Login));
+
+    let client = CatalogueClient::new(&server.base, gated);
     let get = |path: &str| client.get_feed(&server.url(path), 1024).map(|_| ());
     for refused in ["/sign-in", "/403-page", "/401-page", "/401-scheme"] {
         assert_eq!(get(refused), Err(ClientError::Gateway), "{refused}");

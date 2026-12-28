@@ -882,7 +882,10 @@ impl CatalogPage {
     fn ask_test(&mut self, cx: &mut EventCx) {
         let Some(worker) = &self.test else { return };
         self.tested = None;
-        self.testing = Some(worker.request(self.draft()));
+        // A new address whose save failed still has the old one's headers.
+        let mut draft = self.draft();
+        drop_moved_headers(&self.env.store, &mut draft);
+        self.testing = Some(worker.request(draft));
         cx.redraw();
     }
 

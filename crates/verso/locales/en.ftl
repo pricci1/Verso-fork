@@ -1197,7 +1197,7 @@ catalog-test-login = Wrong username or password
 catalog-test-forbidden = The server refused this catalogue
 catalog-test-not-a-catalog = This address isn't an OPDS catalog
 catalog-test-unreachable = Couldn't reach the server at this address.
-catalog-test-gateway = A gateway refused Verso. Check the request headers
+catalog-test-gateway = Gateway refused: check headers, or account not allowed
 catalog-headers =
     { $count ->
         [one] { $count } request header. Change it on the Wi-Fi transfer page.
