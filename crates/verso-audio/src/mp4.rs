@@ -4,24 +4,32 @@
 //!   encoder's lead-in, how long the track plays, and any silence before it.
 //!   Narration clip times count from there.
 //! - A seek moves every track and fails when one ends before the target, as a
-//!   chapter or cover track does, so it is shown the first audio track alone.
-//! - A fragmented file's length is taken from its first fragment.
+//!   chapter or cover track does, so it is shown one audio track alone.
+//! - A fragmented file's length is taken from its first fragment. Reading every
+//!   packet for it takes time that grows with the square of a fragment's size
+//!   (3 s for an hour in one), so it is summed from the fragments' headers.
 
+use crate::mask::Patch;
 use anyhow::{Context, Result, ensure};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use symphonia::core::io::MediaSource;
 
-/// What `moov` says of the first audio track. All empty for a file that isn't
-/// an MP4.
+/// What the file says of the audio track to play.
 #[derive(Default)]
 pub struct Movie {
     pub edit: Option<Edit>,
-    /// More samples follow in fragments.
-    pub fragmented: bool,
-    /// Where in the file the names of the other tracks' boxes are.
-    others: Vec<u64>,
+    /// A fragmented file's length, in media ticks.
+    pub length: Option<u64>,
+    /// Renames the other tracks' boxes to `free`, which the demuxer skips.
+    pub others: Vec<Patch>,
+}
+
+/// What a fragment leaves to the header to say.
+struct Fragmented {
+    track: u32,
+    /// Of a sample, in media ticks.
+    duration: u32,
 }
 
 #[derive(Debug, PartialEq)]
@@ -37,13 +45,15 @@ pub struct Edit {
     pub media_scale: u32,
 }
 
-/// A `moov` larger than this isn't believed.
-const MAX_MOOV: u64 = 64 << 20;
+/// A `moov` or `moof` larger than this isn't believed.
+const MAX_BOX: u64 = 64 << 20;
 
-pub fn read(path: &Path) -> Result<Movie> {
+/// None for a file that isn't an MP4.
+pub fn read(path: &Path) -> Result<Option<Movie>> {
     let mut file = File::open(path)?;
     let end = file.metadata()?.len();
     let (mut at, mut mp4) = (0, false);
+    let mut movie = None::<(Movie, Option<Fragmented>)>;
     while at + 8 <= end {
         file.seek(SeekFrom::Start(at))?;
         let mut header = [0; 16];
@@ -55,54 +65,136 @@ pub fn read(path: &Path) -> Result<Movie> {
         } else if size == 0 {
             size = end - at;
         }
+        let mut payload = || -> Result<Vec<u8>> {
+            let size = size.checked_sub(skip).filter(|&n| n <= MAX_BOX).context("bad MP4 header")?;
+            let mut payload = vec![0; size as usize];
+            file.read_exact(&mut payload)?;
+            Ok(payload)
+        };
         match &header[4..8] {
             b"ftyp" => mp4 = true,
             _ if !mp4 => break,
-            b"moov" => {
-                let size = size.checked_sub(skip).filter(|&n| n <= MAX_MOOV).context("bad MP4 header")?;
-                let mut moov = vec![0; size as usize];
-                file.read_exact(&mut moov)?;
-                return from_moov(&moov, at + skip);
+            b"moov" if movie.is_none() => {
+                let found = from_moov(&payload()?, at + skip)?;
+                let fragmented = found.1.is_some();
+                movie = Some(found);
+                if !fragmented {
+                    break;
+                }
+            }
+            // One cut off ends the file.
+            b"moof" if size <= end - at => {
+                if let Some((movie, Some(fragmented))) = &mut movie {
+                    let ticks = fragment(&payload()?, fragmented)?;
+                    movie.length = movie.length.map(|length| length.saturating_add(ticks));
+                }
             }
             _ => {}
+        }
+        // Damage past `moov` is left for the demuxer to meet.
+        if movie.is_some() && size < skip {
+            break;
         }
         ensure!(size >= skip, "bad MP4 box");
         at = at.saturating_add(size);
     }
-    Ok(Movie::default())
+    Ok(mp4.then(|| movie.map_or_else(Movie::default, |(movie, _)| movie)))
 }
 
 /// `moov`'s payload, which starts `base` bytes into the file.
-fn from_moov(moov: &[u8], base: u64) -> Result<Movie> {
+fn from_moov(moov: &[u8], base: u64) -> Result<(Movie, Option<Fragmented>)> {
     let movie_scale = timescale(child(moov, b"mvhd").context("no mvhd")?)?;
-    let mut movie = Movie::default();
-    let mut audio = None;
-    for (at, name, trak) in boxes(moov) {
-        if name != *b"trak" {
+    let traks = || boxes(moov).filter(|(_, name, _)| name == b"trak");
+    let sound = || traks().filter(|&(_, _, trak)| is_sound(trak));
+    // The first the decoders know, else whatever Symphonia makes of the first.
+    // With none for sound, leave it to Symphonia to find one.
+    let Some((chosen, _, trak)) = sound().find(|&(_, _, trak)| is_known(trak)).or_else(|| sound().next()) else {
+        return Ok((Movie::default(), None));
+    };
+    let track = track_id(child(trak, b"tkhd").context("no tkhd")?)?;
+    let mdia = child(trak, b"mdia").context("no mdia")?;
+    let hide = |name: u64| Patch { range: base + name..base + name + 4, with: b"free" };
+    let mut movie = Movie {
+        edit: edit(trak, mdia, movie_scale)?,
+        length: None,
+        others: traks().filter(|&(at, ..)| at != chosen).map(|(at, ..)| hide(at as u64)).collect(),
+    };
+    let Some((at, _, mvex)) = boxes(moov).find(|(_, name, _)| name == b"mvex") else { return Ok((movie, None)) };
+    // Fragments are described track by track here, and must match the tracks.
+    let mut duration = 0;
+    for (inner, name, trex) in boxes(mvex) {
+        if name != *b"trex" {
             continue;
         }
-        let mdia = child(trak, b"mdia");
-        let handler = mdia.and_then(|mdia| child(mdia, b"hdlr")).and_then(|hdlr| hdlr.get(8..12));
-        match mdia.filter(|_| audio.is_none() && handler == Some(b"soun")) {
-            Some(mdia) => {
-                audio = Some(track_id(child(trak, b"tkhd").context("no tkhd")?)?);
-                movie.edit = edit(trak, mdia, movie_scale)?;
-            }
-            None => movie.others.push(base + at as u64),
+        if u32_at(trex, 4)? == track {
+            duration = u32_at(trex, 12)?;
+        } else {
+            movie.others.push(hide((at + 4 + inner) as u64));
         }
     }
-    // With no track known for sound, leave it to Symphonia to find one.
-    let Some(audio) = audio else { return Ok(Movie::default()) };
-    // Fragments are described track by track here, and must match the tracks.
-    if let Some((at, _, mvex)) = boxes(moov).find(|(_, name, _)| name == b"mvex") {
-        movie.fragmented = true;
-        for (inner, name, trex) in boxes(mvex) {
-            if name == *b"trex" && u32_at(trex, 4)? != audio {
-                movie.others.push(base + (at + 4 + inner) as u64);
+    movie.length = Some(listed(mdia)?);
+    Ok((movie, Some(Fragmented { track, duration })))
+}
+
+fn is_sound(trak: &[u8]) -> bool {
+    let handler = child(trak, b"mdia").and_then(|mdia| child(mdia, b"hdlr"));
+    handler.and_then(|hdlr| hdlr.get(8..12)) == Some(b"soun")
+}
+
+/// Whether the track's samples are described as AAC or MP3, both `mp4a`, or
+/// Opus.
+fn is_known(trak: &[u8]) -> bool {
+    let table = child(trak, b"mdia").and_then(|mdia| child(mdia, b"minf")).and_then(|minf| child(minf, b"stbl"));
+    let entry = table.and_then(|stbl| child(stbl, b"stsd")).and_then(|stsd| stsd.get(12..16));
+    matches!(entry, Some(b"mp4a" | b"Opus" | b".mp3"))
+}
+
+/// The ticks of the samples `moov` itself lists, ahead of any fragment.
+fn listed(mdia: &[u8]) -> Result<u64> {
+    let table = child(mdia, b"minf").and_then(|minf| child(minf, b"stbl")).and_then(|stbl| child(stbl, b"stts"));
+    let stts = table.context("no stts")?;
+    let mut ticks = 0u64;
+    for i in 0..u32_at(stts, 4)? as usize {
+        let run = u64::from(u32_at(stts, 8 + 8 * i)?) * u64::from(u32_at(stts, 12 + 8 * i)?);
+        ticks = ticks.saturating_add(run);
+    }
+    Ok(ticks)
+}
+
+/// The ticks of the track's samples in one `moof`.
+fn fragment(moof: &[u8], of: &Fragmented) -> Result<u64> {
+    let mut ticks = 0u64;
+    for (_, name, traf) in boxes(moof) {
+        if name != *b"traf" {
+            continue;
+        }
+        let tfhd = child(traf, b"tfhd").context("no tfhd")?;
+        if u32_at(tfhd, 4)? != of.track {
+            continue;
+        }
+        let flags = u32_at(tfhd, 0)?;
+        // The default duration follows a data offset and a description index.
+        let before = if flags & 0x01 != 0 { 8 } else { 0 } + if flags & 0x02 != 0 { 4 } else { 0 };
+        let default = if flags & 0x08 != 0 { u32_at(tfhd, 8 + before)? } else { of.duration };
+        for (_, name, trun) in boxes(traf) {
+            if name != *b"trun" {
+                continue;
+            }
+            let (flags, count) = (u32_at(trun, 0)?, u32_at(trun, 4)?);
+            if flags & 0x100 == 0 {
+                ticks = ticks.saturating_add(u64::from(count) * u64::from(default));
+                continue;
+            }
+            // Past the data offset and first sample's flags, a row for each
+            // sample: duration, then size, flags and composition offset.
+            let start = 8 + 4 * (flags & 0x005).count_ones() as usize;
+            let row = 4 * (flags & 0xf00).count_ones() as usize;
+            for i in 0..count as usize {
+                ticks = ticks.saturating_add(u64::from(u32_at(trun, start + i * row)?));
             }
         }
     }
-    Ok(movie)
+    Ok(ticks)
 }
 
 fn track_id(tkhd: &[u8]) -> Result<u32> {
@@ -166,51 +258,4 @@ fn u32_at(data: &[u8], at: usize) -> Result<u32> {
 
 fn u64_at(data: &[u8], at: usize) -> Result<u64> {
     Ok(u64::from(u32_at(data, at)?) << 32 | u64::from(u32_at(data, at + 4)?))
-}
-
-/// The file as the demuxer is to see it: the other tracks' boxes renamed to
-/// `free`, which it skips.
-pub struct Masked {
-    file: File,
-    at: u64,
-    others: Vec<u64>,
-}
-
-impl Movie {
-    pub fn mask(&self, path: &Path) -> Result<Masked> {
-        Ok(Masked { file: File::open(path)?, at: 0, others: self.others.clone() })
-    }
-}
-
-impl Read for Masked {
-    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
-        let read = self.file.read(into)?;
-        for &name in &self.others {
-            for (i, &byte) in b"free".iter().enumerate() {
-                let offset = (name + i as u64).checked_sub(self.at).filter(|&o| o < read as u64);
-                if let Some(offset) = offset {
-                    into[offset as usize] = byte;
-                }
-            }
-        }
-        self.at += read as u64;
-        Ok(read)
-    }
-}
-
-impl Seek for Masked {
-    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-        self.at = self.file.seek(to)?;
-        Ok(self.at)
-    }
-}
-
-impl MediaSource for Masked {
-    fn is_seekable(&self) -> bool {
-        self.file.is_seekable()
-    }
-
-    fn byte_len(&self) -> Option<u64> {
-        self.file.byte_len()
-    }
 }

@@ -10,7 +10,8 @@
 //! - A seek decodes from `PREROLL` before the target, to warm the decoder up,
 //!   and drops everything before the target as overlap.
 
-use crate::{mp4, opus};
+use crate::mask::{self, Patch};
+use crate::{mp4, opus, tags};
 use anyhow::{Context, Result, bail, ensure};
 use std::path::Path;
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_MP3, CODEC_ID_OPUS};
@@ -66,8 +67,8 @@ impl Codec {
 }
 
 /// The file's container reader, with its first audio track.
-fn demux(path: &Path, movie: &mp4::Movie) -> Result<(Box<dyn FormatReader>, Track, AudioCodecParameters)> {
-    let file = movie.mask(path)?;
+fn demux(path: &Path, patches: &[Patch]) -> Result<(Box<dyn FormatReader>, Track, AudioCodecParameters)> {
+    let file = mask::open(path, patches)?;
     let mut hint = Hint::new();
     if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(extension);
@@ -145,18 +146,24 @@ pub struct Source {
 impl Source {
     pub fn open(path: &Path) -> Result<Self> {
         let movie = mp4::read(path).context("not an audio file Read along can play")?;
-        let (mut format, track, mut params) = demux(path, &movie)?;
+        // What isn't an MP4 may carry tags the demuxer would take for audio.
+        let patches = match &movie {
+            Some(movie) => movie.others.clone(),
+            None => tags::find(path)?,
+        };
+        let movie = movie.unwrap_or_default();
+        let (mut format, track, mut params) = demux(path, &patches)?;
         // What a header states may cover only the start: the first of several
-        // MP3s joined up, or a fragmented MP4's first fragment. An MP3 without
-        // a LAME header only guesses. So these are read through and measured.
+        // MP3s joined up, or a fragmented MP4's first fragment (whose own
+        // headers `mp4` sums). An MP3 without a LAME header only guesses.
         let mp3 = params.codec == CODEC_ID_MP3;
         let stated = track.duration.map(Duration::get);
-        let mut length = stated.filter(|&ticks| ticks > 0 && !mp3 && !movie.fragmented);
+        let mut length = movie.length.or(stated.filter(|_| !mp3)).filter(|&ticks| ticks > 0);
         if length.is_none() {
-            let end = measure(demux(path, &movie)?)?;
+            let end = measure(demux(path, &patches)?)?;
             // An encoder's padding, where a header names it, isn't the track's.
             length = Some(end.saturating_sub(track.padding.unwrap_or(0).into()));
-            format = demux(path, &movie)?.0;
+            format = demux(path, &patches)?.0;
         }
         let time_base = track.time_base.context("the track has no clock")?;
         let head = match params.codec {

@@ -10,10 +10,12 @@
 //! Decoding is `source`; blocking and file reads are the caller's to keep off
 //! the UI thread.
 
+mod mask;
 mod mp4;
 mod opus;
 mod sonic;
 mod source;
+mod tags;
 
 use anyhow::Result;
 use sonic::Sonic;

@@ -59,6 +59,11 @@ def main():
     ffmpeg(*video, *signal(2, 24000), "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-g", "1", *aac,
            *fragments, "frag_keyframe", str(OUT / "two-tracks.mp4"))
     ffmpeg(*signal(2, 24000), *aac, *fragments, "dash", str(OUT / "dash.mp4"))
+    # All the samples in one fragment.
+    ffmpeg(*signal(2, 24000), *aac, "-movflags", "empty_moov", str(OUT / "one-fragment.mp4"))
+    # A second of tone as a first audio track, ahead of the usual one.
+    other = ["-f", "lavfi", "-i", "sine=f=500:r=24000:d=1"]
+    ffmpeg(*other, *signal(2, 24000), "-map", "0", "-map", "1", *aac, str(OUT / "two-audio.m4a"))
     # The packets from one second on (the 50th, 20 ms each) moved later by half
     # a second, or earlier by a tenth.
     for name, shift in [("gap.mp4", 24000), ("overlap.mp4", -4800)]:

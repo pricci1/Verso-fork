@@ -70,6 +70,7 @@ fn each_file_plays_on_its_own_timeline() {
         ("dash.mp4", 2, 24_000, 3.0 + AAC_LEAD_IN, uncut),
         ("two-tracks.mp4", 2, 24_000, 3.0 + AAC_LEAD_IN, uncut),
         ("chapters.m4b", 2, 24_000, 3.0, MARKS),
+        ("one-fragment.mp4", 2, 24_000, 3.0 + AAC_LEAD_IN, uncut),
         // Silence before the audio, inside it, and audio sent twice.
         ("delayed.m4a", 2, 24_000, 3.25, delayed),
         ("gap.mp4", 1, 48_000, 3.5, [0.5, 1.8, 2.95]),
@@ -92,7 +93,7 @@ fn each_file_plays_on_its_own_timeline() {
 #[test]
 fn a_seek_lands_on_the_same_audio() {
     let names = ["opus.mp4", "aac.m4a", "lame.mp3", "headerless.mp3", "fragmented.mp4", "delayed.m4a", "gap.mp4"];
-    for name in names.into_iter().chain(["dash.mp4", "two-tracks.mp4", "chapters.m4b"]) {
+    for name in names.into_iter().chain(["dash.mp4", "two-tracks.mp4", "chapters.m4b", "one-fragment.mp4"]) {
         let mut stream = open(name);
         let (channels, rate) = (stream.channels(), f64::from(stream.rate()));
         let whole = rest(&mut stream);
@@ -311,16 +312,7 @@ fn an_edit_list_of_two_parts_plays_both() {
 
 #[test]
 fn an_mp3_with_a_large_cover_opens() {
-    // An ID3v2.3 tag holding a 4 MB picture.
-    let mut picture = b"\0image/png\0\x03\0".to_vec();
-    picture.resize(4 << 20, 0);
-    let size = picture.len() + 10;
-    let mut file = b"ID3\x03\0\0".to_vec();
-    file.extend((0..4).rev().map(|i| (size >> (7 * i)) as u8 & 0x7f));
-    file.extend_from_slice(b"APIC");
-    file.extend_from_slice(&(picture.len() as u32).to_be_bytes());
-    file.extend_from_slice(&[0, 0]);
-    file.extend(picture);
+    let mut file = id3v2(&vec![0; 4 << 20]);
     file.extend(std::fs::read(fixture("headerless.mp3")).unwrap());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("cover.mp3");
@@ -328,6 +320,69 @@ fn an_mp3_with_a_large_cover_opens() {
 
     let mut stream = Stream::open(&path).unwrap_or_else(|e| panic!("{e:#}"));
     assert_eq!(rest(&mut stream), rest(&mut open("headerless.mp3")));
+}
+
+#[test]
+fn a_track_the_decoders_do_not_know_is_passed_over() {
+    let (_dir, path) = patched("two-audio.m4a", |bytes| {
+        // The sample description of the first track: what its samples are.
+        let entry = find(bytes, b"stsd") + 16;
+        assert_eq!(&bytes[entry..entry + 4], b"mp4a");
+        bytes[entry..entry + 4].copy_from_slice(b"dtsx");
+    });
+    let mut stream = Stream::open(&path).unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!((stream.channels(), stream.duration()), (2, 3.0));
+    let found: Vec<f64> = bursts(&rest(&mut stream), 2, 24_000).iter().map(|&f| f as f64 / 24_000.0).collect();
+    assert_near(&found, &MARKS, 0.002);
+}
+
+/// An ID3v2.3 tag holding `picture`.
+fn id3v2(picture: &[u8]) -> Vec<u8> {
+    let frame = [&b"\0image/png\0\x03\0"[..], picture].concat();
+    let size = frame.len() + 10;
+    let mut tag = b"ID3\x03\0\0".to_vec();
+    tag.extend((0..4).rev().map(|i| (size >> (7 * i)) as u8 & 0x7f));
+    tag.extend_from_slice(b"APIC");
+    tag.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+    tag.extend_from_slice(&[0, 0]);
+    tag.extend(frame);
+    tag
+}
+
+/// An APEv2 tag holding `picture`, with or without the header in front.
+fn apev2(picture: &[u8], header: bool) -> Vec<u8> {
+    let value = [&b"cover.png\0"[..], picture].concat();
+    let mut item = (value.len() as u32).to_le_bytes().to_vec();
+    item.extend_from_slice(&2u32.to_le_bytes());
+    item.extend_from_slice(b"Cover Art (Front)\0");
+    item.extend(value);
+    let size = item.len() as u32 + 32;
+    let end = |flags: u32| {
+        let words = [2000, size, 1, flags].map(u32::to_le_bytes).concat();
+        [&b"APETAGEX"[..], &words, &[0; 8]].concat()
+    };
+    match header {
+        true => [end(0xa000_0000), item, end(0x8000_0000)].concat(),
+        false => [item, end(0)].concat(),
+    }
+}
+
+#[test]
+fn a_picture_in_a_tag_is_not_audio() {
+    // For a picture, the file itself: bytes that are surely frames.
+    let audio = std::fs::read(fixture("lame.mp3")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let decode = |parts: &[&[u8]]| {
+        let path = dir.path().join("tagged.mp3");
+        std::fs::write(&path, parts.concat()).unwrap();
+        let mut stream = Stream::open(&path).unwrap();
+        (stream.duration(), rest(&mut stream))
+    };
+    let alone = decode(&[&audio]);
+    assert!(decode(&[&audio, &apev2(&audio, true)]) == alone, "APEv2 after the audio");
+    assert!(decode(&[&audio, &apev2(&audio, false)]) == alone, "APEv2 with a footer alone");
+    let joined = decode(&[&audio, &audio]);
+    assert!(decode(&[&audio, &id3v2(&audio), &audio]) == joined, "ID3v2 where two join");
 }
 
 #[test]
