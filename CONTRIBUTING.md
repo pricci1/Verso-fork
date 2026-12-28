@@ -62,8 +62,8 @@ and git submodules. Cross-compiling for the Kindle additionally uses **Zig**
 (as the ARM C/C++ compiler and linker) and `cargo-zigbuild`:
 
 ```sh
-# Fetch submodules (FBInk, crengine + deps, MuPDF, libwebp, Hunspell, Dropbear,
-# OpenSSH). Not --recursive: of the nested ones, only these four are used.
+# Fetch submodules (FBInk, crengine + deps, MuPDF, libwebp, Hunspell, libopus,
+# Dropbear, OpenSSH). Not --recursive: of the nested ones, only these four are used.
 git submodule update --init --depth 1
 git -C third_party/FBInk submodule update --init --depth 1 font8x8 i2c-tools
 git -C third_party/mupdf submodule update --init --depth 1 thirdparty/jbig2dec thirdparty/openjpeg

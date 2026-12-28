@@ -33,6 +33,8 @@ app in `verso/licenses/`, and the others next to the files they cover.
 | OpenJPEG, JPEG 2000 images in PDFs | `third_party/mupdf/thirdparty/openjpeg` (`LICENSE`) | BSD-2-Clause |
 | libwebp (the decoder), WebP images in comics | `third_party/libwebp` (`COPYING`, `PATENTS`) | BSD-3-Clause |
 | Hunspell, stemming for installed dictionaries | `third_party/hunspell` | MPL-1.1, GPL-2.0-or-later or LGPL-2.1-or-later |
+| libopus, Read along's Opus decoder | `third_party/opus` (`COPYING`) | BSD-3-Clause |
+| Sonic, narration speed without a change of pitch | `crates/verso-audio/sonic/` (`COPYING`) | Apache-2.0 |
 | Dropbear, the SSH server of the developer toggle | `third_party/dropbear` | MIT-style (`LICENSE`) |
 | OpenSSH (`sftp-server` only) | `third_party/openssh-portable` | BSD-style (`LICENCE`) |
 
