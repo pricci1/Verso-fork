@@ -232,6 +232,7 @@ fn books_layout_fits_six_screens() -> anyhow::Result<()> {
             username: String::new(),
             password: String::new(),
             preset: "other".into(),
+            headers: Vec::new(),
         })
     })?;
     let offer = Offer {

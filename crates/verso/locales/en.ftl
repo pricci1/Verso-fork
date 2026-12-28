@@ -1197,6 +1197,13 @@ catalog-test-login = Wrong username or password
 catalog-test-forbidden = The server refused this catalogue
 catalog-test-not-a-catalog = This address isn't an OPDS catalog
 catalog-test-unreachable = Couldn't reach the server at this address.
+catalog-test-gateway = A gateway refused Verso. Check the request headers
+catalog-headers =
+    { $count ->
+        [one] { $count } request header. Change it on the Wi-Fi transfer page.
+       *[other] { $count } request headers. Change them on the Wi-Fi transfer page.
+    }
+catalog-headers-removed = Address changed: request headers removed
 catalog-connected-toast = Connected: the address and login work.
 catalog-enter-password = Enter a password
 catalog-not-set = Not set
@@ -1259,6 +1266,12 @@ catalog-err-disk = Couldn't save the book
 catalog-web-invalid = Check the name, address and login, then try again.
 catalog-web-not-found = This catalogue is no longer saved
 catalog-web-save-failed = Couldn't save the catalogue.
+catalog-web-header-name = A header name is letters, digits and dashes, such as X-Api-Key.
+catalog-web-header-reserved = Verso sets { $name } itself, so you can't add it as a header.
+catalog-web-header-duplicate = Add { $name } only once.
+catalog-web-header-value = Enter a value for { $name }: one line of plain characters, up to { $max }.
+catalog-web-headers-too-many = A catalogue can have up to { $max } headers.
+catalog-web-address-needs-headers = For a new address, enter the header values again.
 home-recent-books-summary = recent books
 home-reading-stats-summary = reading stats
 home-continue-only = Continue reading only
@@ -2282,6 +2295,13 @@ web-catalog-address = Address
 web-catalog-confirm-delete = This removes the catalogue from Verso. Downloaded books stay in the library.
 web-catalog-delete-failed = Couldn't remove the catalogue.
 web-catalog-edit = Edit { $name }
+web-catalog-header-add = Add header
+web-catalog-header-name = Header name
+web-catalog-header-remove = Remove header
+web-catalog-header-saved = Saved (empty keeps it)
+web-catalog-header-value = Header value
+web-catalog-headers = Request headers
+web-catalog-headers-hint = Only for a gateway in front of the server, such as Cloudflare Access. They are sent only to this address, and their values are never shown again. Like the password, enter them only on a network you trust.
 web-catalog-empty = No catalogues yet. Add one to download books from it on this { $device }, over Wi-Fi.
 web-catalog-http-hint = This catalogue isn’t encrypted: your login can be read on the network.
 web-catalog-name = Name

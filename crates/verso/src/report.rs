@@ -273,7 +273,8 @@ mod tests {
                 {"id":"short","name":"Short","url":"http://h/opds","username":"ab","password":"xq7k","preset":""},
                 {"id":"special","name":"Special","url":"http://s/opds","username":"quo\"te","password":"back\\slash\"and\"quote","preset":""},
                 {"id":"nested","name":"Nested","url":"http://n/opds","username":"outer-user","password":"outer-user-secret","preset":""},
-                {"id":"bracey","name":"Bracey","url":"http://b/opds","username":"brace-user","password":"close}brace","preset":""}
+                {"id":"bracey","name":"Bracey","url":"http://b/opds","username":"brace-user","password":"close}brace","preset":""},
+                {"id":"gated","name":"Gated","url":"http://g/opds","username":"gate-user","password":"gate-pass","preset":"","headers":[{"name":"CF-Access-Client-Id","value":"0f1e2d.access"},{"name":"CF-Access-Client-Secret","value":"cfast_gate\"secret"}]}
             ]}"#,
         )
         .unwrap();
@@ -431,6 +432,11 @@ mod tests {
                 "opds: <redacted> at <redacted> pw <redacted>",
             ),
             ("opds2: ab at http://h/opds xq7k", "opds2: <redacted> at <redacted> <redacted>"),
+            // Header values are secrets too; their names are not.
+            (
+                r#"gate: CF-Access-Client-Id 0f1e2d.access CF-Access-Client-Secret cfast_gate"secret"#,
+                "gate: CF-Access-Client-Id <redacted> CF-Access-Client-Secret <redacted>",
+            ),
             // Credentials holding quotes and backslashes, in every spelling
             // a log line can take: decoded (raw bytes), JSON-escaped (as in
             // a JSON fragment) and Rust-Debug-escaped (as in {:?}), plus the

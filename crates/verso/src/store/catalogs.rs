@@ -2,12 +2,16 @@
 //! file so passwords stay out of `settings.json`, which people share.
 //!
 //! Format 1 is `{ "version": 1, "catalogs": [{ id, name, url, username,
-//! password, preset }] }`, at most [`MAX_CATALOGS`] entries, an address of
-//! [`MAX_CATALOG_URL_BYTES`] bytes, every other field of
-//! [`MAX_CATALOG_FIELD_BYTES`] bytes, and a read of 256 KiB. Passwords are
-//! plain text: Basic and Digest need the password itself, unlike kosync's
-//! MD5 key. The web app never sends a password back, only whether one is
-//! saved (`transfer::catalogs`).
+//! password, preset, headers: [{ name, value }] }] }`, at most
+//! [`MAX_CATALOGS`] entries, an address of [`MAX_CATALOG_URL_BYTES`] bytes,
+//! [`MAX_CATALOG_HEADERS`] headers with values of
+//! [`MAX_CATALOG_HEADER_VALUE_BYTES`] bytes, every other field of
+//! [`MAX_CATALOG_FIELD_BYTES`] bytes, and a read of 256 KiB. Passwords and
+//! header values are plain text: Basic and Digest need the password itself,
+//! unlike kosync's MD5 key. The web app never sends either back, only whether
+//! a password is saved and the headers' names (`transfer::catalogs`).
+//! `headers` is left out when there are none, and an older Verso ignores it
+//! (and drops it if it saves the list).
 //!
 //! Writes go through [`Store::update_catalogs`], serialized like
 //! `update_settings`, and through `store::atomic_bytes`. A file that doesn't
@@ -39,6 +43,10 @@ pub const MAX_CATALOGS: usize = 50;
 pub const MAX_CATALOG_URL_BYTES: usize = 1024;
 /// The longest id, name, username, password or preset, in bytes.
 pub const MAX_CATALOG_FIELD_BYTES: usize = 256;
+/// The most request headers one catalogue carries.
+pub const MAX_CATALOG_HEADERS: usize = 8;
+/// The longest header value, in bytes (a gateway's token may be a long one).
+pub const MAX_CATALOG_HEADER_VALUE_BYTES: usize = 1024;
 const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 256 * 1024;
 const FILE: &str = "catalogs.json";
@@ -58,6 +66,24 @@ pub struct Catalog {
     /// secret (a Kavita key in the address, a credential pair in the rest).
     pub password: String,
     pub preset: String,
+    /// Sent with every request to the address's origin, for whatever
+    /// stands in front of the server (`opds::client`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<CatalogHeader>,
+}
+
+/// One request header of a catalogue. Its value is treated like a password.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CatalogHeader {
+    pub name: String,
+    pub value: String,
+}
+
+impl fmt::Debug for CatalogHeader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CatalogHeader").field("name", &self.name).field("value", &"<redacted>").finish()
+    }
 }
 
 impl fmt::Debug for Catalog {
@@ -69,6 +95,7 @@ impl fmt::Debug for Catalog {
             .field("username", &"<redacted>")
             .field("password", &"<redacted>")
             .field("preset", &self.preset)
+            .field("headers", &self.headers)
             .finish()
     }
 }
@@ -220,6 +247,13 @@ fn validate(catalogs: &[Catalog]) -> Result<()> {
                 "a catalogue field is over {MAX_CATALOG_FIELD_BYTES} bytes"
             );
         }
+        ensure!(catalog.headers.len() <= MAX_CATALOG_HEADERS, "a catalogue has over {MAX_CATALOG_HEADERS} headers");
+        for header in &catalog.headers {
+            ensure!(
+                header.name.len() <= MAX_CATALOG_FIELD_BYTES && header.value.len() <= MAX_CATALOG_HEADER_VALUE_BYTES,
+                "a catalogue header is too long"
+            );
+        }
     }
     Ok(())
 }
@@ -263,6 +297,7 @@ mod tests {
             // A throwaway value, never a real credential.
             password: "test-only-password".into(),
             preset: "calibre".into(),
+            headers: Vec::new(),
         }
     }
     fn path(dir: &Path) -> std::path::PathBuf {
@@ -352,7 +387,13 @@ mod tests {
         store.update_catalogs(|catalogs| catalogs.clear())?;
         assert!(save_one(&store, &|c| c.name = "é".repeat(MAX_CATALOG_FIELD_BYTES / 2 + 1)).is_err());
         assert!(save_one(&store, &|c| c.password = "p".repeat(MAX_CATALOG_FIELD_BYTES + 1)).is_err());
+        let header = |length| CatalogHeader { name: "X-Key".into(), value: "v".repeat(length) };
+        assert!(save_one(&store, &|c| c.headers = vec![header(MAX_CATALOG_HEADER_VALUE_BYTES + 1)]).is_err());
+        assert!(save_one(&store, &|c| c.headers = vec![header(1); MAX_CATALOG_HEADERS + 1]).is_err());
         assert!(store.catalogs().is_empty());
+        save_one(&store, &|c| c.headers = vec![header(MAX_CATALOG_HEADER_VALUE_BYTES); MAX_CATALOG_HEADERS])?;
+        assert_eq!(Store::at(dir.path().to_path_buf()).catalogs()[0].headers.len(), MAX_CATALOG_HEADERS);
+        store.update_catalogs(|catalogs| catalogs.clear())?;
 
         // A saved file over a limit reads as broken: empty, and set aside.
         let dir = tempfile::tempdir()?;
@@ -480,12 +521,14 @@ mod tests {
     }
 
     #[test]
-    fn debug_redacts_the_address_username_and_password() {
-        let catalog = sample("home");
+    fn debug_redacts_the_address_username_password_and_header_values() {
+        let mut catalog = sample("home");
+        catalog.headers = vec![CatalogHeader { name: "X-Key".into(), value: "header-secret".into() }];
         let shown = format!("{catalog:?}");
         assert!(!shown.contains(&catalog.url), "{shown}");
         assert!(!shown.contains(&catalog.username), "{shown}");
         assert!(!shown.contains(&catalog.password), "{shown}");
+        assert!(!shown.contains("header-secret") && shown.contains("X-Key"), "{shown}");
         assert!(shown.contains("<redacted>"), "{shown}");
         assert!(shown.contains("home") && shown.contains("Home"), "id and name stay: {shown}");
     }

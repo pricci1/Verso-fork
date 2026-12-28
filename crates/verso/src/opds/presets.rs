@@ -59,6 +59,14 @@ pub fn complete_address(key: &str, url: &str) -> String {
     }
 }
 
+/// Whether saving `new` over `old` moves a catalogue to another address, so
+/// that what was entered for the old one must not go there. Both are compared
+/// completed, so one saved before that was done still matches. Clearing the
+/// address sends nothing anywhere.
+pub fn moves_address(preset: &str, old: &str, new: &str) -> bool {
+    !new.is_empty() && complete_address(preset, new) != complete_address(preset, old)
+}
+
 /// A preset key's shown name: *Other* is translated, the rest are the
 /// servers' own names.
 pub fn preset_name(key: &str, l10n: L10n) -> String {

@@ -39,6 +39,7 @@ pub enum FetchFail {
     Login,
     Forbidden,
     NotFound,
+    Gateway,
     Status(u16),
     NotCatalog,
 }
@@ -61,6 +62,7 @@ impl FetchFail {
             FetchFail::Login => l10n.t("catalog-test-login").into_owned(),
             FetchFail::Forbidden => l10n.t("catalog-test-forbidden").into_owned(),
             FetchFail::NotFound | FetchFail::NotCatalog => l10n.t("catalog-test-not-a-catalog").into_owned(),
+            FetchFail::Gateway => l10n.t("catalog-test-gateway").into_owned(),
             FetchFail::Status(code) => l10n.fmt("online-err-status", &[("code", (*code).into())]),
         }
     }
@@ -76,6 +78,7 @@ impl FetchFail {
             FetchFail::Login => "login refused".into(),
             FetchFail::Forbidden => "403".into(),
             FetchFail::NotFound => "404".into(),
+            FetchFail::Gateway => ClientError::Gateway.kind(),
             FetchFail::NotCatalog => "not a catalogue".into(),
             FetchFail::Status(code) => code.to_string(),
         }
@@ -88,6 +91,7 @@ impl From<ClientError> for FetchFail {
             ClientError::Login => FetchFail::Login,
             ClientError::Forbidden => FetchFail::Forbidden,
             ClientError::NotFound => FetchFail::NotFound,
+            ClientError::Gateway => FetchFail::Gateway,
             ClientError::Status(code) => FetchFail::Status(code),
             ClientError::Fetch(e) => FetchFail::Fetch(e),
             ClientError::Save(_) => FetchFail::NoConnection,

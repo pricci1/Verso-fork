@@ -29,9 +29,11 @@ pub(crate) use atomic::{atomic, atomic_batch, atomic_bytes, read, read_checked, 
 use atomic::{atomic_batch_with_progress, frozen, sync_removals};
 #[cfg(test)]
 pub(crate) use atomic::{batch_sync_count, removal_sync_count};
-pub use catalogs::Catalog;
+pub use catalogs::{Catalog, CatalogHeader};
 #[allow(unused_imports)]
-pub use catalogs::{MAX_CATALOG_FIELD_BYTES, MAX_CATALOG_URL_BYTES, MAX_CATALOGS};
+pub use catalogs::{
+    MAX_CATALOG_FIELD_BYTES, MAX_CATALOG_HEADER_VALUE_BYTES, MAX_CATALOG_HEADERS, MAX_CATALOG_URL_BYTES, MAX_CATALOGS,
+};
 pub use dictionary_folders::{
     MAX_DICTIONARY_FOLDERS, default_dictionary_folders, find_dictionary_folder, koreader_dictionary_folder,
     with_dictionary_folder, without_dictionary_folder,
@@ -50,11 +52,10 @@ use settings::{normalize_settings, read_settings};
 use std::path::{Path, PathBuf};
 pub use synopsis::Synopsis;
 
-/// One catalogue's shared login, by catalogue id, with the address and
-/// credentials it was built from (an edit rebuilds it): the scheme and
+/// One catalogue's shared login, by catalogue id, with the catalogue it
+/// was built from (an edit rebuilds it): the scheme and
 /// Digest nonce a fetch remembers carry over to a download, and back.
-type CatalogAuths =
-    std::collections::HashMap<String, (String, String, String, std::sync::Arc<crate::opds::client::Auth>)>;
+type CatalogAuths = std::collections::HashMap<String, (Catalog, std::sync::Arc<crate::opds::client::Auth>)>;
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -1220,21 +1221,23 @@ impl Store {
     pub(crate) fn install_catalog_downloads(&self, service: std::sync::Arc<crate::opds::downloads::Downloads>) {
         let _ = self.catalog_downloads.set(service);
     }
-    /// The shared login for `catalog` (by its id, address and credentials):
+    /// The shared login for `catalog` (by its id, address, credentials and headers):
     /// its fetch threads and the download thread answer challenges on this
     /// one [`Auth`](crate::opds::client::Auth), so a scheme learned by one
-    /// is remembered by the others. An edit to the address or credentials
+    /// is remembered by the others. An edit to any of those
     /// rebuilds it; until a login is remembered it is anonymous in effect.
     pub fn catalog_auth(&self, catalog: &Catalog) -> std::sync::Arc<crate::opds::client::Auth> {
         let mut auths = self.catalog_auths.lock_unpoisoned();
-        let built = (catalog.url.clone(), catalog.username.clone(), catalog.password.clone());
         match auths.get(&catalog.id) {
-            Some((url, username, password, auth)) if (url, username, password) == (&built.0, &built.1, &built.2) => {
+            Some((built, auth))
+                if (&built.url, &built.username, &built.password, &built.headers)
+                    == (&catalog.url, &catalog.username, &catalog.password, &catalog.headers) =>
+            {
                 auth.clone()
             }
             _ => {
                 let auth = std::sync::Arc::new(crate::opds::client::Auth::for_catalog(catalog));
-                auths.insert(catalog.id.clone(), (built.0, built.1, built.2, auth.clone()));
+                auths.insert(catalog.id.clone(), (catalog.clone(), auth.clone()));
                 auth
             }
         }

@@ -7,7 +7,8 @@
 //! A second `401` is a wrong password (`stale=true` is a new nonce, not
 //! one); `403` and `404` have their own errors.
 //!
-//! Credentials go only to the catalogue's origin (scheme, host and port).
+//! Credentials and the catalogue's own request headers go only to the
+//! catalogue's origin (scheme, host and port).
 //! Redirects are followed here, one hop at a time: ureq's
 //! `RedirectAuthHeaders::SameHost` compares hosts only and would carry
 //! the login to another port, so the client follows redirects with
@@ -21,7 +22,10 @@
 //! logging, and [`ClientError`]'s `Display` and `Debug` name only the kind
 //! of failure, never its text.
 //!
-//! [`CatalogueClient::run`] owns login for both GETs and downloads: it
+//! A refusal that isn't the server's (a gateway's sign-in page, or a
+//! `401`/`403` that no login answers) is [`ClientError::Gateway`].
+//!
+//! [`CatalogueClient::run`] owns headers and login for both GETs and downloads: it
 //! generates the `Authorization` header for each hop's exact target (so a
 //! redirect rebuilds Digest's `uri=` and takes the next nonce count), it
 //! answers a `401` only on the catalogue's origin (an off-origin `401`
@@ -31,6 +35,7 @@
 use super::url::resolve;
 use crate::lock::MutexExt;
 use crate::net::{Answer, Client, FetchError, SaveError};
+use crate::store::CatalogHeader;
 use base64::Engine;
 use md5::{Digest, Md5};
 use percent_encoding::percent_decode_str;
@@ -66,6 +71,8 @@ pub enum ClientError {
     Forbidden,
     /// The address has no catalogue there (`404`).
     NotFound,
+    /// Something in front of the server refused (see [`is_gateway`]).
+    Gateway,
     /// Any other HTTP status.
     Status(u16),
     /// The network (or TLS, or a bad address): the `FetchError` without
@@ -82,6 +89,7 @@ impl Clone for ClientError {
             ClientError::Login => ClientError::Login,
             ClientError::Forbidden => ClientError::Forbidden,
             ClientError::NotFound => ClientError::NotFound,
+            ClientError::Gateway => ClientError::Gateway,
             ClientError::Status(code) => ClientError::Status(*code),
             ClientError::Fetch(e) => ClientError::Fetch(e.clone()),
             ClientError::Save(SaveError::Fetch(e)) => ClientError::Save(SaveError::Fetch(e.clone())),
@@ -100,6 +108,7 @@ impl PartialEq for ClientError {
             (ClientError::Login, ClientError::Login) => true,
             (ClientError::Forbidden, ClientError::Forbidden) => true,
             (ClientError::NotFound, ClientError::NotFound) => true,
+            (ClientError::Gateway, ClientError::Gateway) => true,
             (ClientError::Status(a), ClientError::Status(b)) => a == b,
             (ClientError::Fetch(a), ClientError::Fetch(b)) => a == b,
             (ClientError::Save(a), ClientError::Save(b)) => format!("{a:?}") == format!("{b:?}"),
@@ -115,9 +124,11 @@ impl fmt::Debug for ClientError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             // The statuses keep their own words, as `Display` has them.
-            ClientError::Login | ClientError::Forbidden | ClientError::NotFound | ClientError::Status(_) => {
-                write!(f, "{self}")
-            }
+            ClientError::Login
+            | ClientError::Forbidden
+            | ClientError::NotFound
+            | ClientError::Gateway
+            | ClientError::Status(_) => write!(f, "{self}"),
             other => write!(f, "ClientError({})", other.kind()),
         }
     }
@@ -129,6 +140,7 @@ impl fmt::Display for ClientError {
             ClientError::Login => write!(f, "Wrong username or password"),
             ClientError::Forbidden => write!(f, "The server refused this catalogue"),
             ClientError::NotFound => write!(f, "This address isn't an OPDS catalog"),
+            ClientError::Gateway => write!(f, "Something in front of the server refused Verso"),
             ClientError::Status(code) => write!(f, "HTTP {code}"),
             // Never the wrapped text: it can carry the full URL. The kind's
             // words are the same ones a log line would use.
@@ -154,6 +166,7 @@ impl ClientError {
             ClientError::Login => "login refused".into(),
             ClientError::Forbidden => "403".into(),
             ClientError::NotFound => "404".into(),
+            ClientError::Gateway => "refused in front of the server".into(),
             ClientError::Status(code) => code.to_string(),
             ClientError::Fetch(FetchError::Timeout) => "timed out".into(),
             ClientError::Fetch(FetchError::TooLarge(_)) => "too large".into(),
@@ -174,12 +187,13 @@ impl ClientError {
     }
 }
 
-/// One catalogue's login, shared by its threads: the credentials, the
-/// scheme the server challenged with, and the Digest nonce count.
+/// One catalogue's login, shared by its threads: the credentials, its
+/// request headers, the scheme the server challenged with, and the Digest nonce count.
 pub struct Auth {
     username: String,
     password: String,
-    /// The catalogue's origin; credentials never leave it.
+    headers: Vec<CatalogHeader>,
+    /// The catalogue's origin; credentials and headers never leave it.
     origin: Origin,
     state: Mutex<Option<Scheme>>,
 }
@@ -191,9 +205,10 @@ impl Auth {
         Arc::new(Self::new(origin, String::new(), String::new()))
     }
 
-    /// The login for a saved catalogue: its address and credentials.
+    /// The login for a saved catalogue: its address, credentials and headers.
     pub fn for_catalog(catalog: &crate::store::Catalog) -> Self {
-        Self::new(&catalog.url, catalog.username.clone(), catalog.password.clone())
+        let login = Self::new(&catalog.url, catalog.username.clone(), catalog.password.clone());
+        Self { headers: catalog.headers.clone(), ..login }
     }
 
     /// A login for the catalogue at `origin` (its address or any URL on
@@ -202,6 +217,7 @@ impl Auth {
         Self {
             username: username.into(),
             password: password.into(),
+            headers: Vec::new(),
             origin: Origin::parse(origin).unwrap_or_default(),
             state: Mutex::new(None),
         }
@@ -285,6 +301,7 @@ impl fmt::Debug for Auth {
         f.debug_struct("Auth")
             .field("username", &self.username)
             .field("password", &"<redacted>")
+            .field("headers", &self.headers)
             .field("origin", &self.origin.render())
             .finish()
     }
@@ -453,7 +470,7 @@ fn challenges(value: &str) -> Vec<(&str, &str)> {
 }
 
 /// RFC 9110 `tchar`: the characters a scheme token may hold.
-fn is_token_char(c: u8) -> bool {
+pub(crate) fn is_token_char(c: u8) -> bool {
     c.is_ascii_alphanumeric()
         || matches!(
             c,
@@ -822,9 +839,10 @@ fn file_name_only(name: &str) -> String {
     last.chars().filter(|c| !c.is_control()).collect()
 }
 
-/// One hop of a catalogue request: the URL and the `Authorization`
-/// header to send with it (if any) go in, the answer comes out.
-type SendHop<'a> = dyn FnMut(&str, Option<String>) -> Result<Answer, ClientError> + 'a;
+/// One hop of a catalogue request: the URL and the headers that may go to it
+/// (the catalogue's own and `Authorization`, none off its origin) go in, the
+/// answer comes out.
+type SendHop<'a> = dyn FnMut(&str, &[(&str, &str)]) -> Result<Answer, ClientError> + 'a;
 
 /// A catalogue client: one [`Auth`] and a pooled [`Client`]. Requests
 /// block; they belong on worker threads.
@@ -875,20 +893,15 @@ impl CatalogueClient {
 
     /// The answer, its body cut just past `limit` when longer.
     fn fetch(&self, url: &str, headers: &[(&str, &str)], limit: u64) -> Result<Answer, ClientError> {
-        let extra: Vec<(String, String)> = headers.iter().map(|(n, v)| ((*n).to_owned(), (*v).to_owned())).collect();
-        self.run(url, &mut |current, auth| {
-            let mut request_headers = extra.clone();
-            if let Some(header) = auth {
-                request_headers.retain(|(n, _)| !n.eq_ignore_ascii_case("authorization"));
-                request_headers.push(("Authorization".into(), header));
-            }
-            let borrowed: Vec<(&str, &str)> = request_headers.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
-            self.client.get_no_redirect(current, &borrowed, limit).map_err(ClientError::from)
+        self.run(url, &mut |current, hop| {
+            let request_headers = [headers, hop].concat();
+            self.client.get_no_redirect(current, &request_headers, limit).map_err(ClientError::from)
         })
     }
 
     /// One request, following redirects one hop at a time and answering
-    /// challenges. `run` itself builds the `Authorization` header for each
+    /// challenges. `run` itself adds the catalogue's headers to each hop on
+    /// its origin, and builds the `Authorization` header for each
     /// hop's exact target — from the remembered scheme, or from a scheme
     /// this request just answered — so Digest's `uri=` and nonce count are
     /// regenerated per hop and both `get` and `save` share the accounting.
@@ -910,9 +923,19 @@ impl CatalogueClient {
         loop {
             // The plan, not a cached header: rebuild for this hop's target.
             let scheme = if self.auth.allows(&current) { pending.clone().or_else(|| self.auth.scheme()) } else { None };
-            let header = scheme.as_ref().map(|s| self.auth.answer(s, &current));
+            let login = scheme.as_ref().map(|s| self.auth.answer(s, &current));
             let on_origin = self.auth.allows(&current);
-            let answer = send(&current, header)?;
+            let mut headers: Vec<(&str, &str)> = Vec::new();
+            if on_origin {
+                headers.extend(self.auth.headers.iter().map(|h| (h.name.as_str(), h.value.as_str())));
+            }
+            if let Some(login) = &login {
+                headers.push(("Authorization", login));
+            }
+            let answer = send(&current, &headers)?;
+            if is_gateway(&answer, redirects > 0 && !on_origin) {
+                return Err(ClientError::Gateway);
+            }
             if answer.status == 401 {
                 // Off-origin or credential-less: never answer it, never let
                 // it rewrite the remembered login.
@@ -967,6 +990,28 @@ impl CatalogueClient {
     }
 }
 
+/// Whether the answer is a refusal from something in front of the server,
+/// such as an access gateway, rather than the server's own: a `401` asking
+/// for no login this client has (Basic or Digest) with a web page or another
+/// scheme, a `403` that is a web page, or a web page reached by a redirect
+/// that left the catalogue's origin (a sign-in page).
+fn is_gateway(answer: &Answer, redirected_away: bool) -> bool {
+    let page =
+        answer.content_type.as_deref().and_then(|t| t.get(..9)).is_some_and(|t| t.eq_ignore_ascii_case("text/html"));
+    match answer.status {
+        401 => {
+            let asked = answer.www_authenticate.as_deref().map(challenges).unwrap_or_default();
+            let login = asked
+                .iter()
+                .any(|(scheme, _)| scheme.eq_ignore_ascii_case("basic") || scheme.eq_ignore_ascii_case("digest"));
+            !login && (page || !asked.is_empty())
+        }
+        403 => page,
+        200 => page && redirected_away,
+        _ => false,
+    }
+}
+
 /// Whether `status` is a redirect a GET follows.
 fn is_redirect(status: u16) -> bool {
     matches!(status, 301 | 302 | 303 | 307 | 308)
@@ -1016,17 +1061,8 @@ pub fn save_url_chunked(
     chunk: &mut dyn FnMut(&[u8], u64) -> bool,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> Result<Answer, ClientError> {
-    client.run(url, &mut |current, auth| {
-        let mut headers: Vec<(String, String)> = Vec::new();
-        if let Some(header) = auth {
-            headers.push(("Authorization".into(), header));
-        }
-        let borrowed: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
-        match client.client.save_chunked(current, &borrowed, path, cap, chunk, progress) {
-            Ok(answer) => Ok(answer),
-            Err(SaveError::Cancelled) => Err(ClientError::Save(SaveError::Cancelled)),
-            Err(e) => Err(ClientError::Save(e)),
-        }
+    client.run(url, &mut |current, headers| {
+        client.client.save_chunked(current, headers, path, cap, chunk, progress).map_err(ClientError::Save)
     })
 }
 

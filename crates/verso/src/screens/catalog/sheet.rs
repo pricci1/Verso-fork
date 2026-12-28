@@ -570,6 +570,7 @@ fn download_error_line(error: &DownloadError, l10n: L10n) -> String {
         DownloadError::Login => l10n.t("catalog-err-login").into_owned(),
         DownloadError::Forbidden => l10n.t("catalog-err-forbidden").into_owned(),
         DownloadError::NotFound => l10n.t("catalog-err-not-found").into_owned(),
+        DownloadError::Gateway => l10n.t("catalog-test-gateway").into_owned(),
         DownloadError::Status(code) => l10n.fmt("catalog-err-status", &[("code", (*code).into())]),
         DownloadError::Fetch(e) => match e {
             FetchError::Timeout => l10n.t("catalog-err-timeout").into_owned(),

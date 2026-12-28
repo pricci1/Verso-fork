@@ -264,6 +264,10 @@ details.group[open] summary::before { content: "▾"; }
   #catalog-list .icon-btn { margin-right: -.85rem; }
 }
 .catalog-url { color: var(--ink2); font-size: .88rem; word-break: break-word; }
+/* A header's name and value sit side by side, or one under the other on a phone. */
+.header-row { display: flex; gap: .5rem; align-items: center; margin-bottom: .9rem; }
+.header-pair { flex: 1; display: flex; flex-wrap: wrap; gap: .35rem; min-width: 0; }
+.login-field .header-pair input { flex: 1 1 12rem; }
 .settings-label { display: block; font-weight: 600; margin-bottom: .45rem; }
 .settings-hint { margin: .5rem 0 0; color: var(--ink2); font-size: .9rem; }
 .key-form { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .55rem; }
@@ -699,6 +703,12 @@ footer a { color: inherit; }
           <div class="login-field">
             <label class="settings-label" for="catalog-password" data-i18n="web-catalog-password">Password</label>
             <input type="password" id="catalog-password" autocomplete="new-password">
+          </div>
+          <div class="login-field" role="group" aria-labelledby="catalog-headers-label">
+            <span class="settings-label" id="catalog-headers-label" data-i18n="web-catalog-headers">Request headers</span>
+            <div id="catalog-headers"></div>
+            <button type="button" id="catalog-header-add" data-i18n="web-catalog-header-add">Add header</button>
+            <p class="settings-hint" data-i18n="web-catalog-headers-hint">Only for a gateway in front of the server, such as Cloudflare Access. They are sent only to this address, and their values are never shown again. Like the password, enter them only on a network you trust.</p>
           </div>
           <div class="key-form">
             <button type="submit" class="primary" id="catalog-save" data-i18n="web-catalog-save">Save catalogue</button>
@@ -3972,7 +3982,8 @@ function renderCatalogAddressHint() {
   const address = $("catalog-address").value;
   const preset = catalogData.presets.find((p) => p.key === $("catalog-preset").value);
   const untouched = !address.trim() || (preset && preset.placeholder.endsWith(address.trim()));
-  if (isPlainHttp(address) && ($("catalog-password").value || editingHasPassword())) {
+  const secrets = $("catalog-password").value || editingHasPassword() || $("catalog-headers").childElementCount;
+  if (isPlainHttp(address) && secrets) {
     hint.textContent = tr("web-catalog-http-hint");
   } else if (untouched && preset && preset.placeholder && preset.placeholder !== preset.pattern) {
     hint.textContent = preset.placeholder;
@@ -3997,7 +4008,40 @@ function renderCatalogForm() {
   $("catalog-remove").disabled = locked;
   $("catalog-save").textContent = tr(editingCatalog ? "web-save" : "web-catalog-add");
   $("catalog-password").placeholder = editingHasPassword() ? tr("web-catalog-password-placeholder") : "";
+  for (const control of $("catalog-headers").querySelectorAll("input, button")) control.disabled = locked;
+  $("catalog-header-add").disabled = locked || $("catalog-headers").childElementCount >= catalogData.max_headers;
   renderCatalogAddressHint();
+}
+
+// One header's row. `saved` is the name of a header already saved, whose
+// value the page never gets: left empty, it is kept.
+function catalogHeaderRow(saved) {
+  const row = document.createElement("div");
+  row.className = "header-row";
+  const pair = document.createElement("div");
+  pair.className = "header-pair";
+  const name = document.createElement("input");
+  name.type = "text";
+  name.value = saved;
+  name.autocomplete = "off";
+  name.placeholder = tr("web-catalog-header-name");
+  name.setAttribute("aria-label", tr("web-catalog-header-name"));
+  const value = document.createElement("input");
+  value.type = "password";
+  value.autocomplete = "new-password";
+  value.placeholder = tr(saved ? "web-catalog-header-saved" : "web-catalog-header-value");
+  value.setAttribute("aria-label", tr("web-catalog-header-value"));
+  for (const input of [name, value]) {
+    input.spellcheck = false;
+    input.autocapitalize = "off";
+  }
+  pair.append(name, value);
+  const remove = iconButton("icon-trash", tr("web-catalog-header-remove"), () => {
+    row.remove();
+    renderCatalogForm();
+  });
+  row.append(pair, remove);
+  return row;
 }
 
 function openCatalogForm(catalog) {
@@ -4007,6 +4051,7 @@ function openCatalogForm(catalog) {
   $("catalog-address").value = catalog ? catalog.url : "";
   $("catalog-username").value = catalog ? catalog.username : "";
   $("catalog-password").value = "";
+  $("catalog-headers").replaceChildren(...(catalog ? catalog.headers : []).map(catalogHeaderRow));
   $("catalog-form").hidden = false;
   $("catalog-add-row").hidden = true;
   renderCatalogForm();
@@ -4024,6 +4069,12 @@ $("catalog-address").addEventListener("input", renderCatalogAddressHint);
 $("catalog-password").addEventListener("input", renderCatalogAddressHint);
 $("catalog-preset").addEventListener("change", onCatalogPresetChange);
 $("catalog-cancel").addEventListener("click", closeCatalogForm);
+$("catalog-header-add").addEventListener("click", () => {
+  const row = catalogHeaderRow("");
+  $("catalog-headers").append(row);
+  renderCatalogForm();
+  row.querySelector("input").focus();
+});
 $("catalog-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const payload = {
@@ -4035,6 +4086,12 @@ $("catalog-form").addEventListener("submit", async (ev) => {
   if (editingCatalog) payload.id = editingCatalog;
   const password = $("catalog-password").value;
   if (password) payload.password = password;
+  payload.headers = [...$("catalog-headers").children]
+    .map((row) => {
+      const [name, value] = [...row.querySelectorAll("input")].map((input) => input.value.trim());
+      return value ? { name, value } : { name };
+    })
+    .filter((header) => header.name || header.value);
   const wasAdding = !editingCatalog;
   $("catalog-save").disabled = true;
   try {

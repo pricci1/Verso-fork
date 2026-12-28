@@ -20,6 +20,7 @@ fn sample(id: &str) -> SavedCatalog {
         username: "reader".into(),
         password: "test-only-password".into(),
         preset: "calibre".into(),
+        headers: Vec::new(),
     }
 }
 

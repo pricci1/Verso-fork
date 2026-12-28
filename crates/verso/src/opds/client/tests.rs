@@ -202,6 +202,84 @@ fn another_host_or_port_gets_no_authorization() {
     assert_eq!(other.request(0).authorization, "", "another port is another origin");
 }
 
+/// A gate in front of the catalogue lets a request in by its headers, so they
+/// must ride every request on the origin, redirects and downloads included,
+/// and no request off it.
+#[test]
+fn a_catalogues_headers_go_to_its_origin_only_redirects_and_downloads_included() {
+    let other = Server::answering(|_| Http::Ok(b"elsewhere".to_vec()));
+    let away = other.url("/file");
+    let server = Server::answering(move |r| {
+        if r.header("x-gate-id") != Some("kindle") || r.header("x-gate-secret") != Some("s3cret value") {
+            return Http::Status(403);
+        }
+        match r.path.as_str() {
+            "/opds" => Http::Redirect("/opds/v1".into()),
+            "/away" => Http::Redirect(away.clone()),
+            _ => Http::Ok(b"feed".to_vec()),
+        }
+    });
+    let header = |name: &str, value: &str| CatalogHeader { name: name.into(), value: value.into() };
+    let auth = Arc::new(Auth::for_catalog(&crate::store::Catalog {
+        url: server.url("/opds"),
+        headers: vec![header("X-Gate-Id", "kindle"), header("X-Gate-Secret", "s3cret value")],
+        ..Default::default()
+    }));
+    let client = CatalogueClient::new(&server.base, auth.clone());
+    assert_eq!(client.get_feed(&server.url("/opds"), 128).unwrap().body, b"feed");
+    assert_eq!(server.paths(), ["/opds", "/opds/v1"]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("book");
+    let downloads = CatalogueClient::for_downloads(&server.base, auth);
+    save_url(&downloads, &server.url("/away"), &path, 128, &mut |_| true).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"elsewhere");
+    // Asked for directly, another origin gets none either.
+    client.get(&other.url("/cover"), 128).unwrap();
+    for index in 0..2 {
+        let request = other.request(index);
+        assert_eq!((request.header("x-gate-id"), request.header("x-gate-secret")), (None, None), "{request:?}");
+    }
+}
+
+/// What a gate answers (Cloudflare Access: a `401` or `403`, or a redirect to
+/// its sign-in page) is told apart from the server's own refusals.
+#[test]
+fn a_gates_refusal_is_told_apart_from_the_servers() {
+    let html = "Content-Type: text/html; charset=UTF-8\r\n";
+    let other = Server::answering(move |r| {
+        if r.path == "/login" {
+            Http::Answer(200, html.into(), b"<html>Sign in</html>".to_vec())
+        } else {
+            Http::Ok(b"feed".to_vec())
+        }
+    });
+    let (login, moved) = (other.url("/login"), other.url("/feed"));
+    let server = Server::answering(move |r| match r.path.as_str() {
+        "/sign-in" => Http::Redirect(login.clone()),
+        "/moved" => Http::Redirect(moved.clone()),
+        "/403-page" => Http::Answer(403, html.into(), b"<html>Forbidden</html>".to_vec()),
+        "/403" => Http::Answer(403, "Content-Type: application/json\r\n".into(), b"{}".to_vec()),
+        "/401-page" => Http::Answer(401, html.into(), b"<html>Unauthorized</html>".to_vec()),
+        "/401-scheme" => Http::Answer(401, "WWW-Authenticate: Bearer realm=\"gate\"\r\n".into(), Vec::new()),
+        "/401" => Http::Status(401),
+        "/basic" => challenge_basic(),
+        _ => Http::Answer(200, html.into(), b"<html>Home</html>".to_vec()),
+    });
+    let client = CatalogueClient::new(&server.base, Auth::anonymous(&server.base));
+    let get = |path: &str| client.get_feed(&server.url(path), 1024).map(|_| ());
+    for refused in ["/sign-in", "/403-page", "/401-page", "/401-scheme"] {
+        assert_eq!(get(refused), Err(ClientError::Gateway), "{refused}");
+    }
+    assert_eq!(get("/403"), Err(ClientError::Forbidden));
+    assert_eq!(get("/401"), Err(ClientError::Login));
+    assert_eq!(get("/basic"), Err(ClientError::Login));
+    // A web page at the catalogue's own address is just not a catalogue, and
+    // a catalogue that has moved elsewhere still answers.
+    assert_eq!(get("/home"), Ok(()));
+    assert_eq!(get("/moved"), Ok(()));
+}
+
 #[test]
 fn digest_uri_is_the_final_path_after_a_redirect() {
     let server = Server::answering(|r| match r.path.as_str() {

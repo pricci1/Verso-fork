@@ -16,6 +16,7 @@ fn sample(id: &str) -> Catalog {
         username: "reader".into(),
         password: "test-only-password".into(),
         preset: "calibre".into(),
+        headers: Vec::new(),
     }
 }
 
@@ -497,6 +498,42 @@ fn an_added_catalogue_is_saved_on_its_first_edit() {
     assert_eq!(store.catalogs().len(), 1, "the first saved field creates the catalogue");
     assert_eq!(store.catalogs()[0].name, "Home");
     drop(editor);
+}
+
+/// Headers are entered for one address: an edit elsewhere keeps them, and a
+/// new address on the Kindle drops them, so they never reach the new one.
+#[test]
+fn a_new_address_drops_the_request_headers() {
+    let server = Server::answering(|_| Http::Ok(feed()));
+    let mut catalog = sample("home");
+    catalog.headers = vec![crate::store::CatalogHeader { name: "X-Key".into(), value: "secret".into() }];
+    let (mut screen, _) = editor(&server, &catalog, true, false);
+    let t = Theme::for_dpi(300);
+    draw(&mut screen, &t, SCREEN);
+    let store = screen.page.env.store.clone();
+    let mut toast = None;
+    let mut redraw = false;
+    let mut cx = EventCx {
+        theme: &t,
+        screen: SCREEN,
+        l10n: crate::i18n::L10n::default(),
+        now: std::time::Instant::now(),
+        toast: &mut toast,
+        forced: &mut vec![],
+        needs_redraw: &mut redraw,
+        swipe: &mut None,
+        battery: None,
+        dark: false,
+    };
+    screen.page.catalog.name = "Renamed".into();
+    assert!(screen.page.persist(&mut cx));
+    assert_eq!(find_catalog(&store, "home").unwrap().headers, catalog.headers);
+
+    screen.page.catalog.url = "http://10.0.0.9:8080/opds".into();
+    assert!(screen.page.persist(&mut cx));
+    assert!(find_catalog(&store, "home").unwrap().headers.is_empty());
+    assert!(screen.page.catalog.headers.is_empty());
+    assert!(toast.is_some(), "and says so");
 }
 
 /// *Remove* deletes the catalogue after its confirmation: Cancel keeps

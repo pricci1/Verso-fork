@@ -18,7 +18,9 @@ use crate::geom::Rect;
 use crate::i18n::L10n;
 use crate::lock::MutexExt;
 use crate::opds::client::{Auth, CatalogueClient, ClientError, is_plain_http};
-use crate::opds::presets::{PRESETS, Preset, complete_address, new_catalog_id, preset_index, preset_name};
+use crate::opds::presets::{
+    PRESETS, Preset, complete_address, moves_address, new_catalog_id, preset_index, preset_name,
+};
 use crate::platform::TextInput;
 use crate::platform::Waker;
 use crate::platform::wifi::{Hold, Link, Wait};
@@ -54,6 +56,7 @@ pub(super) enum TestError {
     Login,
     Forbidden,
     NotFound,
+    Gateway,
     Status(u16),
     NotCatalog,
 }
@@ -76,6 +79,7 @@ impl TestError {
             TestError::Login => l10n.t("catalog-test-login").into_owned(),
             TestError::Forbidden => l10n.t("catalog-test-forbidden").into_owned(),
             TestError::NotFound | TestError::NotCatalog => l10n.t("catalog-test-not-a-catalog").into_owned(),
+            TestError::Gateway => l10n.t("catalog-test-gateway").into_owned(),
             TestError::Status(code) => l10n.fmt("online-err-status", &[("code", (*code).into())]),
         }
     }
@@ -91,6 +95,7 @@ impl TestError {
             TestError::Login => ClientError::Login.kind(),
             TestError::Forbidden => ClientError::Forbidden.kind(),
             TestError::NotFound => ClientError::NotFound.kind(),
+            TestError::Gateway => ClientError::Gateway.kind(),
             TestError::Status(code) => ClientError::Status(*code).kind(),
             TestError::NotCatalog => "not a catalogue".into(),
         }
@@ -103,6 +108,7 @@ impl From<ClientError> for TestError {
             ClientError::Login => TestError::Login,
             ClientError::Forbidden => TestError::Forbidden,
             ClientError::NotFound => TestError::NotFound,
+            ClientError::Gateway => TestError::Gateway,
             ClientError::Status(code) => TestError::Status(code),
             ClientError::Fetch(e) => TestError::Fetch(e),
             ClientError::Save(_) => TestError::NoConnection,
@@ -211,6 +217,18 @@ fn find_catalog(store: &Store, id: &str) -> Option<Catalog> {
     store.catalogs().into_iter().find(|c| c.id == id)
 }
 
+/// Headers are entered for one address (on the Wi-Fi page), so saving
+/// `catalog` with another one drops them. Says whether it did.
+fn drop_moved_headers(store: &Store, catalog: &mut Catalog) -> bool {
+    let moved = !catalog.headers.is_empty()
+        && find_catalog(store, &catalog.id)
+            .is_some_and(|saved| moves_address(&catalog.preset, &saved.url, &catalog.url));
+    if moved {
+        catalog.headers.clear();
+    }
+    moved
+}
+
 /// One static row id per catalogue position (the list's rows need ids
 /// that outlive a draw; the catalogue's own id arrives with its row).
 const CATALOG_ROW_IDS: [&str; 50] = [
@@ -309,7 +327,7 @@ impl TestService {
     fn check(&self, catalog: &Catalog, current: &dyn Fn() -> bool) -> Result<(), TestError> {
         let _hold: Option<Hold> = self.reach(current)?;
         let url = catalog.url.trim();
-        let auth = Arc::new(Auth::new(url, catalog.username.clone(), catalog.password.clone()));
+        let auth = Arc::new(Auth::for_catalog(&Catalog { url: url.to_owned(), ..catalog.clone() }));
         let client = CatalogueClient::new(url, auth);
         let answer = client.get_feed(url, crate::opds::atom::FEED_LIMIT).map_err(TestError::from)?;
         let content_type = answer.content_type.as_deref().unwrap_or("");
@@ -710,6 +728,7 @@ impl CatalogPage {
             catalog.url = String::new();
         }
         catalog.url = complete_address(&catalog.preset, &catalog.url);
+        let dropped = drop_moved_headers(&self.env.store, &mut catalog);
         match self.env.store.update_catalogs(|catalogs| {
             if let Some(existing) = catalogs.iter_mut().find(|c| c.id == catalog.id) {
                 *existing = catalog.clone();
@@ -721,6 +740,9 @@ impl CatalogPage {
                 self.catalog = catalog;
                 self.saves_seen = self.env.store.catalog_saves();
                 self.forget_test();
+                if dropped {
+                    cx.toast(cx.l10n.t("catalog-headers-removed"), None);
+                }
                 true
             }
             Err(e) => {
@@ -939,10 +961,14 @@ impl Page for CatalogPage {
                 .value(self.address_value())
                 .keywords(l10n.keywords("catalog-kw-address")),
         ];
-        if is_plain_http(self.catalog.url.trim()) && !self.catalog.password.is_empty() {
+        let secrets = !self.catalog.password.is_empty() || !self.catalog.headers.is_empty();
+        if is_plain_http(self.catalog.url.trim()) && secrets {
             rows.push(Row::text("http_warning", http_warning(l10n)));
         }
         rows.push(Row::custom("login", l10n.t("catalog-login")).keywords(l10n.keywords("catalog-kw-login")));
+        if !self.catalog.headers.is_empty() {
+            rows.push(Row::text("headers", l10n.count("catalog-headers", self.catalog.headers.len())));
+        }
         let note = match (self.testing, &self.tested) {
             (Some(_), _) => l10n.t("catalog-testing").into_owned(),
             (None, Some(Ok(()))) => l10n.t("catalog-test-ok").into_owned(),
@@ -958,7 +984,8 @@ impl Page for CatalogPage {
                 .note(note),
         );
         rows.push(Row::custom("remove", l10n.t("catalog-remove")).keywords(l10n.keywords("catalog-kw-remove")));
-        let login = rows.split_off(rows.len() - 3);
+        let login_rows = if self.catalog.headers.is_empty() { 3 } else { 4 };
+        let login = rows.split_off(rows.len() - login_rows);
         vec![Section::new(rows), Section::new(login)]
     }
 
@@ -1178,22 +1205,20 @@ impl CatalogPresetScreen {
     /// is created with the preset, as a saved field would.
     fn choose(&mut self, index: usize, cx: &mut EventCx) -> Action {
         let preset = &PRESETS[index];
-        let mut catalog = find_catalog(&self.env.store, &self.id).unwrap_or_else(|| Catalog {
-            id: self.id.clone(),
-            name: String::new(),
-            url: String::new(),
-            username: String::new(),
-            password: String::new(),
-            preset: String::new(),
-        });
+        let mut catalog = find_catalog(&self.env.store, &self.id)
+            .unwrap_or_else(|| Catalog { id: self.id.clone(), ..Catalog::default() });
         catalog.preset = preset.key.to_owned();
         if catalog.url.is_empty() || PRESETS.iter().any(|p| p.pattern == catalog.url) {
             catalog.url = preset.pattern.to_owned();
         }
         catalog.url = complete_address(&catalog.preset, &catalog.url);
+        let dropped = drop_moved_headers(&self.env.store, &mut catalog);
         if !upsert(&self.env.store, &catalog) {
             cx.toast(cx.l10n.t("catalog-save-failed"), None);
             return Action::None;
+        }
+        if dropped {
+            cx.toast(cx.l10n.t("catalog-headers-removed"), None);
         }
         Action::Pop
     }

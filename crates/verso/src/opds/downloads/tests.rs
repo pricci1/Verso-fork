@@ -163,6 +163,7 @@ fn catalog(id: &str, url: &str) -> Catalog {
         username: String::new(),
         password: String::new(),
         preset: String::new(),
+        headers: Vec::new(),
     }
 }
 
@@ -1234,6 +1235,7 @@ fn downloads_and_fetches_share_one_catalogue_login() {
         username: "user".into(),
         password: "pass".into(),
         preset: String::new(),
+        headers: Vec::new(),
     };
     b.store
         .update_catalogs(|catalogs| {

@@ -12,6 +12,7 @@ fn catalogue(id: &str, name: &str) -> crate::store::Catalog {
         username: String::new(),
         password: String::new(),
         preset: "other".into(),
+        headers: Vec::new(),
     }
 }
 

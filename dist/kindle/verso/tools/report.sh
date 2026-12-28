@@ -376,11 +376,13 @@ stored_secrets() {
         else if (FILENAME == settings_path) settings = settings "\n" $0
     }
     END {
-        # Catalogue addresses, usernames and passwords, at any length.
+        # Catalogue addresses, usernames, passwords and header values
+        # ("value"), at any length.
         if (catalogs != "") {
             values_in(catalogs, "url")
             values_in(catalogs, "username")
             values_in(catalogs, "password")
+            values_in(catalogs, "value")
         }
         if (settings != "") {
             value_at(settings, "\"deepl_api_key\"[ \t\r\n]*:[ \t\r\n]*\"", 1)

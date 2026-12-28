@@ -378,9 +378,24 @@ connection** to check the address and login. You can also paste these
 details into **Catalogs** on the **Settings** tab of the Wi-Fi transfer
 web app. Leave the password blank there to keep the saved password.
 
-Verso stores catalogue passwords in plain text on the Kindle. Use HTTPS
-when the server offers it. Only enter credentials over HTTP or in the
-Wi-Fi transfer web app on a network you trust.
+If something in front of the server asks for request headers, such as a
+Cloudflare Access service token, add them to the catalogue in the web app:
+tap **Add header** and enter a name and a value, for example
+`CF-Access-Client-Id` and its client ID, then `CF-Access-Client-Secret`.
+A catalogue takes up to 8. The Kindle shows how many it has but can't edit
+them. Verso sends them on every catalogue, cover and download request to the
+catalogue's address, and nowhere else, even after a redirect. Values are
+treated like the password: never shown again, left out of problem reports,
+and entered again when the address changes (changing the address on the
+Kindle removes them). Verso refuses headers it sets itself, such as
+`Authorization`, `Host` and `Range`, so a gateway that needs one of those
+won't work. If **Test connection** says a gateway refused Verso, check the
+names and values, and whether the token has expired. An older version of
+Verso ignores the headers, and removes them if you edit catalogues there.
+
+Verso stores catalogue passwords and header values in plain text on the
+Kindle. Use HTTPS when the server offers it. Only enter credentials over HTTP
+or in the Wi-Fi transfer web app on a network you trust.
 
 Tap the books icon next to Wi-Fi transfer on Home or Library. If you have
 several catalogues, choose one. Tap a section to browse it. Use the pager

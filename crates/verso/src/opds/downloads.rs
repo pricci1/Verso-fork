@@ -135,6 +135,8 @@ pub enum DownloadError {
     Forbidden,
     /// The address has no such book (`404`).
     NotFound,
+    /// Something in front of the server refused.
+    Gateway,
     /// Any other HTTP status.
     Status(u16),
     /// The transfer itself failed (the server went away mid-book, …).
@@ -183,6 +185,7 @@ impl DownloadError {
             DownloadError::Login => "login refused".into(),
             DownloadError::Forbidden => "403".into(),
             DownloadError::NotFound => "404".into(),
+            DownloadError::Gateway => ClientError::Gateway.kind(),
             DownloadError::Status(code) => code.to_string(),
             DownloadError::Fetch(e) => ClientError::Fetch(e.clone()).kind(),
             DownloadError::TooLarge => "too large".into(),
@@ -213,6 +216,7 @@ fn from_client(e: ClientError) -> DownloadError {
         ClientError::Login => DownloadError::Login,
         ClientError::Forbidden => DownloadError::Forbidden,
         ClientError::NotFound => DownloadError::NotFound,
+        ClientError::Gateway => DownloadError::Gateway,
         ClientError::Status(code) => DownloadError::Status(code),
         ClientError::Fetch(e) => DownloadError::Fetch(e),
         ClientError::Save(SaveError::Cancelled) => DownloadError::Cancelled,

@@ -12,6 +12,12 @@
 //! server. The address must parse as one on the Kindle (scheme, no spaces);
 //! an empty address saves a catalogue at no address, as Settings does while
 //! one is drafted.
+//!
+//! Request headers are edited only here. Their values are write-only like the
+//! password: responses carry only the names, a `PUT` without `headers` keeps
+//! them, one with `headers` replaces the list (an entry without a `value`
+//! keeps the value saved under that name), and a new address needs every
+//! value again. [`RESERVED_HEADERS`] are refused.
 
 use std::sync::Arc;
 
@@ -20,13 +26,81 @@ use serde_json::{Value, json};
 use super::http::{Body, Response};
 use super::upload::{ActivitySink, err, read_json, restart_first};
 use super::{Activity, SettingChange};
-use crate::opds::presets::{PRESETS, complete_address, new_catalog_id, preset_name};
-use crate::store::{Catalog, MAX_CATALOG_FIELD_BYTES, MAX_CATALOG_URL_BYTES, MAX_CATALOGS, Store};
+use crate::i18n::L10n;
+use crate::opds::client::is_token_char;
+use crate::opds::presets::{PRESETS, complete_address, moves_address, new_catalog_id, preset_name};
+use crate::store::{
+    Catalog, CatalogHeader, MAX_CATALOG_FIELD_BYTES, MAX_CATALOG_HEADER_VALUE_BYTES, MAX_CATALOG_HEADERS,
+    MAX_CATALOG_URL_BYTES, MAX_CATALOGS, Store,
+};
 use crate::sync::{AddressError, parse_address};
 
 /// The longest body: 50 catalogues at their field limits, as escaped JSON
 /// by a client that spells every character long, still fits well inside.
 const MAX_BODY: usize = 256 * 1024;
+
+/// Headers Verso and its HTTP client set on catalogue requests (or that shape
+/// the connection): one added by the reader would break the request.
+const RESERVED_HEADERS: &[&str] = &[
+    "accept",
+    "accept-encoding",
+    "authorization",
+    "connection",
+    "content-length",
+    "content-type",
+    "expect",
+    "host",
+    "if-range",
+    "keep-alive",
+    "range",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "user-agent",
+];
+
+/// A header as a `PUT` gives it.
+#[derive(serde::Deserialize)]
+struct HeaderUpdate {
+    name: String,
+    value: Option<String>,
+}
+
+/// Trims what was typed or pasted and refuses what can't be sent, with the
+/// message saying why.
+fn check_headers(headers: &mut [HeaderUpdate], l10n: L10n) -> Result<(), String> {
+    if headers.len() > MAX_CATALOG_HEADERS {
+        return Err(l10n.fmt("catalog-web-headers-too-many", &[("max", MAX_CATALOG_HEADERS.into())]));
+    }
+    let mut names = std::collections::HashSet::new();
+    for header in headers {
+        header.name = header.name.trim().to_owned();
+        let name = header.name.clone();
+        if name.is_empty() || name.len() > MAX_CATALOG_FIELD_BYTES || !name.bytes().all(is_token_char) {
+            return Err(l10n.t("catalog-web-header-name").into_owned());
+        }
+        if RESERVED_HEADERS.iter().any(|r| name.eq_ignore_ascii_case(r)) {
+            return Err(l10n.fmt("catalog-web-header-reserved", &[("name", name.into())]));
+        }
+        if !names.insert(name.to_ascii_lowercase()) {
+            return Err(l10n.fmt("catalog-web-header-duplicate", &[("name", name.into())]));
+        }
+        if let Some(value) = &mut header.value {
+            *value = value.trim().to_owned();
+            let sendable = value.bytes().all(|b| b == b'\t' || (b' '..=b'~').contains(&b));
+            if value.is_empty() || value.len() > MAX_CATALOG_HEADER_VALUE_BYTES || !sendable {
+                return Err(header_value_error(&name, l10n));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn header_value_error(name: &str, l10n: L10n) -> String {
+    let args = [("name", name.into()), ("max", MAX_CATALOG_HEADER_VALUE_BYTES.into())];
+    l10n.fmt("catalog-web-header-value", &args)
+}
 
 pub struct Catalogs {
     store: Store,
@@ -38,8 +112,8 @@ impl Catalogs {
         Self { store, activity }
     }
 
-    /// `GET /api/catalogs`: the list, with `has_password` per catalogue and
-    /// the presets to offer, never a password.
+    /// `GET /api/catalogs`: the list, with `has_password` and the header names
+    /// per catalogue and the presets to offer, never a password or a value.
     pub fn get(&self) -> Response {
         Response::json(200, &self.state())
     }
@@ -52,7 +126,8 @@ impl Catalogs {
     /// of the offered keys (an unknown one is 400, never silently *Other*).
     /// A field given replaces the saved one; a field left out — the
     /// password above all — keeps it, except that a new address for a
-    /// catalogue with a saved password is 400 without the password. An empty
+    /// catalogue with a saved password or headers is 400 without the password
+    /// and every header value. An empty
     /// name, address or username clears that field, as the Kindle's editors
     /// allow while drafting.
     pub fn update(&self, body: &mut Body<'_>) -> Response {
@@ -73,8 +148,9 @@ impl Catalogs {
             username: Option<String>,
             password: Option<String>,
             preset: Option<String>,
+            headers: Option<Vec<HeaderUpdate>>,
         }
-        let update: Update = match read_json(body, MAX_BODY, "Invalid JSON body.") {
+        let mut update: Update = match read_json(body, MAX_BODY, "Invalid JSON body.") {
             Ok(update) => update,
             Err(response) => return response,
         };
@@ -117,9 +193,16 @@ impl Catalogs {
         {
             return err(400, &l10n.t("catalog-web-invalid"));
         }
+        if let Some(headers) = &mut update.headers
+            && let Err(why) = check_headers(headers, l10n)
+        {
+            return err(400, &why);
+        }
 
         let mut unknown = false;
         let mut needs_password = false;
+        let mut needs_headers = false;
+        let mut no_value = None;
         let result = self.store.update_catalogs(|catalogs| {
             let existing = update.id.as_deref().and_then(|id| catalogs.iter().position(|c| c.id == id));
             if update.id.is_some() && existing.is_none() {
@@ -131,18 +214,37 @@ impl Catalogs {
             }
             let preset =
                 update.preset.clone().or_else(|| existing.map(|i| catalogs[i].preset.clone())).unwrap_or_default();
-            // A different server must not receive the saved password. The
-            // closure can't stop the write either, so this too leaves the
-            // list untouched and answers below. Both addresses are compared
-            // completed, so one saved before that was done still matches.
-            if let (Some(index), Some(url)) = (existing, &url)
-                && password.is_none()
-                && !url.is_empty()
-                && complete_address(&preset, url) != complete_address(&preset, &catalogs[index].url)
-                && !catalogs[index].password.is_empty()
-            {
+            // A different server must not receive the saved password or
+            // header values. The closure can't stop the write either, so these
+            // too leave the list untouched and answer below.
+            let moved = existing
+                .zip(url.as_ref())
+                .is_some_and(|(index, url)| moves_address(&preset, &catalogs[index].url, url));
+            let saved = existing.map(|i| catalogs[i].headers.clone()).unwrap_or_default();
+            if moved && password.is_none() && existing.is_some_and(|i| !catalogs[i].password.is_empty()) {
                 needs_password = true;
                 return;
+            }
+            let keeps_a_value = match &update.headers {
+                Some(headers) => headers.iter().any(|h| h.value.is_none()),
+                None => !saved.is_empty(),
+            };
+            if moved && keeps_a_value {
+                needs_headers = true;
+                return;
+            }
+            let mut headers = None;
+            if let Some(given) = &update.headers {
+                let mut list = Vec::new();
+                for header in given {
+                    let kept = || saved.iter().find(|h| h.name.eq_ignore_ascii_case(&header.name));
+                    let Some(value) = header.value.clone().or_else(|| kept().map(|h| h.value.clone())) else {
+                        no_value = Some(header.name.clone());
+                        return;
+                    };
+                    list.push(CatalogHeader { name: header.name.clone(), value });
+                }
+                headers = Some(list);
             }
             let catalog = match existing {
                 Some(index) => &mut catalogs[index],
@@ -163,6 +265,9 @@ impl Catalogs {
             if let Some(password) = &password {
                 catalog.password = password.clone();
             }
+            if let Some(headers) = headers {
+                catalog.headers = headers;
+            }
             catalog.url = complete_address(&preset, &catalog.url);
             catalog.preset = preset;
         });
@@ -171,6 +276,12 @@ impl Catalogs {
         }
         if needs_password {
             return err(400, &l10n.t("sync-web-address-needs-password"));
+        }
+        if needs_headers {
+            return err(400, &l10n.t("catalog-web-address-needs-headers"));
+        }
+        if let Some(name) = no_value {
+            return err(400, &header_value_error(&name, l10n));
         }
         if let Err(e) = result {
             // The store refuses without naming a field: the limits were
@@ -234,6 +345,7 @@ impl Catalogs {
                     "username": c.username,
                     "has_password": !c.password.is_empty(),
                     "preset": c.preset,
+                    "headers": c.headers.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -252,6 +364,7 @@ impl Catalogs {
             "catalogs": catalogs,
             "presets": presets,
             "max": MAX_CATALOGS,
+            "max_headers": MAX_CATALOG_HEADERS,
             "restart": self.store.live_data_edited(),
         })
     }
@@ -375,6 +488,7 @@ pub(super) mod tests {
             username: "reader".into(),
             password: "hunter2".into(),
             preset: preset.into(),
+            headers: Vec::new(),
         }
     }
 
@@ -467,6 +581,86 @@ pub(super) mod tests {
         assert_eq!(body["catalogs"], json!([]));
         assert!(env.store.catalogs().is_empty());
         assert_eq!(env.delete(&format!("/api/catalogs?id={id}")).0, 404, "already gone");
+    }
+
+    #[test]
+    fn header_values_are_write_only_and_a_new_address_needs_them_again() {
+        let env = Env::new();
+        let url = "https://books.example.com/opds";
+        let (code, body) = env.put(
+            "/api/catalogs",
+            json!({ "url": url, "headers": [
+                { "name": " CF-Access-Client-Id ", "value": " id.access\n" },
+                { "name": "CF-Access-Client-Secret", "value": "s3cret" }
+            ] }),
+        );
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["catalogs"][0]["headers"], json!(["CF-Access-Client-Id", "CF-Access-Client-Secret"]));
+        assert_eq!(body["max_headers"], MAX_CATALOG_HEADERS);
+        assert!(!body.to_string().contains("s3cret") && !body.to_string().contains("id.access"), "{body}");
+        let id = body["catalogs"][0]["id"].clone();
+        let header = |name: &str, value: &str| CatalogHeader { name: name.into(), value: value.into() };
+        let saved = [header("CF-Access-Client-Id", "id.access"), header("CF-Access-Client-Secret", "s3cret")];
+        assert_eq!(env.store.catalogs()[0].headers, saved);
+
+        // Left out, or listed without values, they stay; a new value replaces
+        // one and a name left out of the list is removed.
+        assert_eq!(env.put("/api/catalogs", json!({ "id": id, "name": "Home" })).0, 200);
+        assert_eq!(env.store.catalogs()[0].headers, saved);
+        let rotate = json!({ "id": id, "headers": [
+            { "name": "cf-access-client-id" },
+            { "name": "CF-Access-Client-Secret", "value": "rotated" }
+        ] });
+        assert_eq!(env.put("/api/catalogs", rotate).0, 200);
+        assert_eq!(env.store.catalogs()[0].headers[0], header("cf-access-client-id", "id.access"));
+        assert_eq!(env.store.catalogs()[0].headers[1].value, "rotated");
+
+        // Another address gets no saved value: not by leaving the headers out,
+        // nor by naming one of them.
+        let before = env.store.catalogs();
+        let elsewhere = "https://elsewhere.example.com/opds";
+        for headers in [None, Some(json!([{ "name": "cf-access-client-id" }]))] {
+            let mut payload = json!({ "id": id, "url": elsewhere });
+            if let Some(headers) = headers {
+                payload["headers"] = headers;
+            }
+            let (code, body) = env.put("/api/catalogs", payload);
+            assert_eq!(code, 400, "{body}");
+            assert_eq!(body["error"], "For a new address, enter the header values again.");
+        }
+        assert_eq!(env.store.catalogs(), before);
+
+        // Headers Verso sets, names that aren't names, repeats, values that
+        // can't be sent and too many are refused, changing nothing.
+        let nine: Vec<Value> =
+            (0..=MAX_CATALOG_HEADERS).map(|i| json!({ "name": format!("X-{i}"), "value": "v" })).collect();
+        let long = "v".repeat(MAX_CATALOG_HEADER_VALUE_BYTES + 1);
+        for headers in [
+            json!([{ "name": "authorization", "value": "Bearer x" }]),
+            json!([{ "name": "Host", "value": "h" }]),
+            json!([{ "name": "Range", "value": "bytes=0-" }]),
+            json!([{ "name": "", "value": "v" }]),
+            json!([{ "name": "X Key", "value": "v" }]),
+            json!([{ "name": "X-Key:", "value": "v" }]),
+            json!([{ "name": "X-Key", "value": "v" }, { "name": "x-key", "value": "w" }]),
+            json!([{ "name": "X-Key", "value": "" }]),
+            json!([{ "name": "X-Key", "value": "two\nlines" }]),
+            json!([{ "name": "X-Key", "value": "café" }]),
+            json!([{ "name": "X-Key", "value": long }]),
+            json!([{ "name": "X-New" }]),
+            json!(nine),
+        ] {
+            let (code, body) = env.put("/api/catalogs", json!({ "id": id, "headers": headers }));
+            assert_eq!(code, 400, "{headers}: {body}");
+        }
+        assert_eq!(env.store.catalogs(), before);
+
+        // With every value the address moves; an empty list removes them all.
+        let moved = json!({ "id": id, "url": elsewhere, "headers": [{ "name": "X-Key", "value": "new" }] });
+        assert_eq!(env.put("/api/catalogs", moved).0, 200);
+        assert_eq!(env.store.catalogs()[0].headers, [header("X-Key", "new")]);
+        assert_eq!(env.put("/api/catalogs", json!({ "id": id, "headers": [] })).0, 200);
+        assert!(env.store.catalogs()[0].headers.is_empty());
     }
 
     #[test]

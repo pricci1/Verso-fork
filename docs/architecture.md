@@ -264,7 +264,7 @@ support are checked once per run).
 ```
 <data>/
   settings.json                Global Settings (field-by-field fallback on parse error)
-  catalogs.json                OPDS servers and logins (v1). Store::update_catalogs serializes edits. Passwords are stored in plain text. The catalogue API returns only has_password.
+  catalogs.json                OPDS servers, logins and request headers (v1). Store::update_catalogs serializes edits. Passwords and header values are stored in plain text. The catalogue API returns only has_password and header names.
   catalog-downloads.json       [catalogue id, entry id, book id] triples, oldest first. Keep the newest 2,000 and prune removed catalogues. The queue is session-only.
   library.json                 LibraryIndex (v1): book paths, ids, stamps, metadata, covers
   home.json, opened.json       Derived Home summary (v8, ≤64 KiB) and folder-preview ranks (≤256 KiB)
