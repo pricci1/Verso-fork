@@ -9,6 +9,7 @@ two). The tests know where the bursts are from here, not from a decoder.
 
 import pathlib
 import subprocess
+import tempfile
 
 OUT = pathlib.Path(__file__).resolve().parent.parent / "crates/verso-audio/tests/fixtures"
 MARKS = [0.5, 1.3, 2.45]
@@ -24,6 +25,14 @@ def ffmpeg(*args):
 def signal(channels, rate):
     expression = f"{BURSTS}|{TONE}" if channels == 2 else f"{BURSTS}+{TONE}"
     return ["-f", "lavfi", "-i", f"aevalsrc='{expression}':s={rate}:d=3"]
+
+
+def chaptered(out, aac):
+    """With a chapter track, which ends at one second."""
+    with tempfile.NamedTemporaryFile("w", suffix=".txt") as chapters:
+        chapters.write(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=One\n")
+        chapters.flush()
+        ffmpeg(*signal(2, 24000), "-i", chapters.name, "-map_chapters", "1", *aac, "-f", "ipod", str(out))
 
 
 def main():
@@ -42,6 +51,14 @@ def main():
     ffmpeg(*signal(1, 48000), *opus, "-movflags", "frag_keyframe+empty_moov", str(OUT / "fragmented.mp4"))
     # Starts a quarter second late, by an empty edit.
     ffmpeg("-itsoffset", "0.25", *signal(2, 24000), *aac, str(OUT / "delayed.m4a"))
+    chaptered(OUT / "chapters.m4b", aac)
+    # A video track of one second ahead of the audio, in fragments after a
+    # header that lists the first one's samples, as dash also leaves them.
+    video = ["-f", "lavfi", "-i", "color=s=16x16:r=2:d=1"]
+    fragments = ["-frag_duration", "500000", "-movflags"]
+    ffmpeg(*video, *signal(2, 24000), "-map", "0:v", "-map", "1:a", "-c:v", "mpeg4", "-g", "1", *aac,
+           *fragments, "frag_keyframe", str(OUT / "two-tracks.mp4"))
+    ffmpeg(*signal(2, 24000), *aac, *fragments, "dash", str(OUT / "dash.mp4"))
     # The packets from one second on (the 50th, 20 ms each) moved later by half
     # a second, or earlier by a tenth.
     for name, shift in [("gap.mp4", 24000), ("overlap.mp4", -4800)]:

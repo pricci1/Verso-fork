@@ -3,7 +3,8 @@
 //! decoder doesn't do:
 //!
 //! - The encoder's lead-in is dropped and the track ends where its edit list
-//!   says (`mp4`; MP3's gapless header does the same for Symphonia).
+//!   says (`mp4`; MP3's gapless header does the same for Symphonia). A length
+//!   a header states for only part of a file is measured instead.
 //! - Packet times win over decoded lengths: a gap between packets plays as
 //!   silence, and where packets overlap the audio already played is kept.
 //! - A seek decodes from `PREROLL` before the target, to warm the decoder up,
@@ -11,7 +12,6 @@
 
 use crate::{mp4, opus};
 use anyhow::{Context, Result, bail, ensure};
-use std::fs::File;
 use std::path::Path;
 use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_MP3, CODEC_ID_OPUS};
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
@@ -40,22 +40,19 @@ impl Codec {
     /// Replaces `into` with a packet's interleaved samples and says their rate
     /// and channel count. None for a corrupt packet, which the next one's time
     /// covers.
-    fn decode(&mut self, packet: &Packet, into: &mut Vec<i16>) -> Result<Option<(u32, usize)>> {
+    fn decode(&mut self, packet: &Packet, into: &mut Vec<i16>) -> Option<(u32, usize)> {
         into.clear();
         match self {
             Self::Opus(decoder) => {
-                let Some(samples) = decoder.decode(&packet.data) else { return Ok(None) };
-                into.extend_from_slice(samples);
-                Ok(Some((opus::RATE, decoder.channels())))
+                into.extend_from_slice(decoder.decode(&packet.data)?);
+                Some((opus::RATE, decoder.channels()))
             }
             Self::Symphonia(decoder) => {
-                let decoded = match decoder.decode(packet) {
-                    Ok(decoded) => decoded,
-                    Err(Error::DecodeError(_)) => return Ok(None),
-                    Err(e) => return Err(e.into()),
-                };
+                // Whatever the error: damaged AAC also reads as a feature the
+                // decoder lacks, or as running out of bits.
+                let decoded = decoder.decode(packet).ok()?;
                 decoded.copy_to_vec_interleaved(into);
-                Ok(Some((decoded.spec().rate(), decoded.spec().channels().count())))
+                Some((decoded.spec().rate(), decoded.spec().channels().count()))
             }
         }
     }
@@ -69,8 +66,8 @@ impl Codec {
 }
 
 /// The file's container reader, with its first audio track.
-fn demux(path: &Path) -> Result<(Box<dyn FormatReader>, Track, AudioCodecParameters)> {
-    let file = File::open(path)?;
+fn demux(path: &Path, movie: &mp4::Movie) -> Result<(Box<dyn FormatReader>, Track, AudioCodecParameters)> {
+    let file = movie.mask(path)?;
     let mut hint = Hint::new();
     if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(extension);
@@ -125,9 +122,9 @@ pub struct Source {
     format: Box<dyn FormatReader>,
     codec: Codec,
     track: u32,
-    /// Where the reader guesses an MP3 without a length header ends, in ticks.
-    /// It trims packets there and won't seek past it.
-    guess: Option<u64>,
+    /// Where the reader takes an MP3 to end, in ticks: what its first header
+    /// says, or a guess. It trims packets there and won't seek past it.
+    mp3_end: Option<u64>,
     time_base: TimeBase,
     rate: u32,
     channels: usize,
@@ -147,15 +144,19 @@ pub struct Source {
 
 impl Source {
     pub fn open(path: &Path) -> Result<Self> {
-        let (mut format, track, mut params) = demux(path)?;
-        // Without a LAME header an MP3's length is a guess from its first bit
-        // rate, and the reader trims the audio there. A fragmented MP4 states
-        // no length at all. Both are measured.
-        let guessed = params.codec == CODEC_ID_MP3 && track.delay.is_none();
-        let mut length = track.duration.map(Duration::get).filter(|&ticks| ticks > 0 && !guessed);
+        let movie = mp4::read(path).context("not an audio file Read along can play")?;
+        let (mut format, track, mut params) = demux(path, &movie)?;
+        // What a header states may cover only the start: the first of several
+        // MP3s joined up, or a fragmented MP4's first fragment. An MP3 without
+        // a LAME header only guesses. So these are read through and measured.
+        let mp3 = params.codec == CODEC_ID_MP3;
+        let stated = track.duration.map(Duration::get);
+        let mut length = stated.filter(|&ticks| ticks > 0 && !mp3 && !movie.fragmented);
         if length.is_none() {
-            length = Some(measure(demux(path)?)?);
-            format = demux(path)?.0;
+            let end = measure(demux(path, &movie)?)?;
+            // An encoder's padding, where a header names it, isn't the track's.
+            length = Some(end.saturating_sub(track.padding.unwrap_or(0).into()));
+            format = demux(path, &movie)?.0;
         }
         let time_base = track.time_base.context("the track has no clock")?;
         let head = match params.codec {
@@ -179,7 +180,7 @@ impl Source {
             format,
             codec,
             track: track.id,
-            guess: track.duration.map(Duration::get).filter(|_| guessed),
+            mp3_end: stated.filter(|_| mp3),
             time_base,
             rate: 0,
             channels: 0,
@@ -195,7 +196,7 @@ impl Source {
         let mut first = Vec::new();
         for _ in 0..MAX_FAILURES {
             let packet = this.packet()?.context("the track has no audio")?;
-            if let Some(spec) = this.codec.decode(&packet, &mut first)?.filter(|_| !first.is_empty()) {
+            if let Some(spec) = this.codec.decode(&packet, &mut first).filter(|_| !first.is_empty()) {
                 (this.rate, this.channels) = spec;
                 break;
             }
@@ -204,7 +205,7 @@ impl Source {
         ensure!((1..=2).contains(&this.channels), "only mono and stereo audio is supported");
 
         let held = length.map(|ticks| this.frames_in(ticks));
-        match mp4::edit(path)? {
+        match movie.edit {
             Some(edit) => {
                 let scaled =
                     |ticks: u64, scale: u32| (u128::from(ticks) * u128::from(this.rate) / u128::from(scale)) as u64;
@@ -252,10 +253,14 @@ impl Source {
             .saturating_sub(preroll);
         let ticks = u128::from(media) * u128::from(self.time_base.denom.get())
             / (u128::from(self.time_base.numer.get()) * u128::from(self.rate));
-        // Past the guess, `read` decodes its way to the target.
-        let reach = self.guess.map_or(ticks as u64, |end| end.min(ticks as u64));
+        let ticks = ticks as u64;
+        let reach = self.mp3_end.map_or(ticks, |end| end.min(ticks));
         let to = SeekTo::Timestamp { ts: Timestamp::new(reach as i64), track_id: self.track };
         self.format.seek(SeekMode::Accurate, to).context("seeking")?;
+        // The rest of the way is read on, without decoding.
+        while reach < ticks
+            && self.packet()?.is_some_and(|p| p.pts.get().saturating_add_unsigned(p.dur.get()) < ticks as i64)
+        {}
         self.codec.reset();
         self.held.clear();
         self.cursor = target;
@@ -296,7 +301,7 @@ impl Source {
 
     fn packet(&mut self) -> Result<Option<Packet>> {
         let mut packet = next_packet(self.format.as_mut(), self.track)?;
-        if let Some(packet) = packet.as_mut().filter(|_| self.guess.is_some()) {
+        if let Some(packet) = packet.as_mut().filter(|_| self.mp3_end.is_some()) {
             packet.trim_end = Duration::ZERO;
         }
         Ok(packet)
@@ -308,7 +313,7 @@ impl Source {
         let mut failures = 0;
         while let Some(packet) = self.packet()? {
             // One that comes out unlike the rest can't be played among them.
-            if self.codec.decode(&packet, &mut self.held)? != Some((self.rate, self.channels)) {
+            if self.codec.decode(&packet, &mut self.held) != Some((self.rate, self.channels)) {
                 self.held.clear();
                 failures += 1;
                 if failures >= MAX_FAILURES {

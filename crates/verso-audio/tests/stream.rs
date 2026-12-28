@@ -9,6 +9,8 @@ const MARKS: [f64; 3] = [0.5, 1.3, 2.45];
 /// What an MP3 without a LAME header leaves in front: the encoder's and
 /// decoder's delay, in seconds.
 const MP3_DELAY: f64 = 1105.0 / 44100.0;
+/// AAC's lead-in, which stays in a file with no edit list to cut it.
+const AAC_LEAD_IN: f64 = 1024.0 / 24000.0;
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
@@ -54,6 +56,7 @@ fn assert_near(found: &[f64], wanted: &[f64], within: f64) {
 fn each_file_plays_on_its_own_timeline() {
     let delayed = MARKS.map(|t| t + 0.25);
     let headerless = MARKS.map(|t| t + MP3_DELAY);
+    let uncut = MARKS.map(|t| t + AAC_LEAD_IN);
     let cases = [
         // The encoder's lead-in is dropped and the track ends with the sound.
         ("opus.mp4", 1, 48_000, 3.0, MARKS),
@@ -62,6 +65,11 @@ fn each_file_plays_on_its_own_timeline() {
         // Measured, not guessed from the bit rate.
         ("headerless.mp3", 1, 44_100, 3.03, headerless),
         ("fragmented.mp4", 1, 48_000, 3.0, MARKS),
+        // Fragments after a header that speaks for the first alone, and other
+        // tracks that end early.
+        ("dash.mp4", 2, 24_000, 3.0 + AAC_LEAD_IN, uncut),
+        ("two-tracks.mp4", 2, 24_000, 3.0 + AAC_LEAD_IN, uncut),
+        ("chapters.m4b", 2, 24_000, 3.0, MARKS),
         // Silence before the audio, inside it, and audio sent twice.
         ("delayed.m4a", 2, 24_000, 3.25, delayed),
         ("gap.mp4", 1, 48_000, 3.5, [0.5, 1.8, 2.95]),
@@ -83,7 +91,8 @@ fn each_file_plays_on_its_own_timeline() {
 
 #[test]
 fn a_seek_lands_on_the_same_audio() {
-    for name in ["opus.mp4", "aac.m4a", "lame.mp3", "headerless.mp3", "fragmented.mp4", "delayed.m4a", "gap.mp4"] {
+    let names = ["opus.mp4", "aac.m4a", "lame.mp3", "headerless.mp3", "fragmented.mp4", "delayed.m4a", "gap.mp4"];
+    for name in names.into_iter().chain(["dash.mp4", "two-tracks.mp4", "chapters.m4b"]) {
         let mut stream = open(name);
         let (channels, rate) = (stream.channels(), f64::from(stream.rate()));
         let whole = rest(&mut stream);
@@ -126,6 +135,15 @@ fn speed_keeps_the_pitch_and_maps_output_back() {
         eprintln!("{speed}x");
         assert_near(&found, &MARKS, 0.03);
         assert_eq!(stream.position_at(frames), 3.0, "{speed}x");
+
+        // A seek part way drops what was held back for the speed.
+        stream.seek(0.0).unwrap();
+        stream.read(&mut Vec::new()).unwrap();
+        stream.seek(1.0).unwrap();
+        let mut fresh = open("aac.m4a");
+        fresh.set_speed(speed);
+        fresh.seek(1.0).unwrap();
+        assert!(rest(&mut stream) == rest(&mut fresh), "{speed}x: a seek kept old audio");
     }
 }
 
@@ -212,4 +230,123 @@ fn he_aac_plays_its_core() {
         assert_eq!((stream.channels(), stream.rate()), (2, 24_000), "{declared:02x?}");
         assert_eq!(rest(&mut stream), whole, "{declared:02x?}");
     }
+}
+
+/// A copy of a fixture with `change` made to its bytes.
+fn patched(name: &str, change: impl FnOnce(&mut Vec<u8>)) -> (tempfile::TempDir, PathBuf) {
+    let mut bytes = std::fs::read(fixture(name)).unwrap();
+    change(&mut bytes);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    std::fs::write(&path, bytes).unwrap();
+    (dir, path)
+}
+
+fn find(bytes: &[u8], name: &[u8; 4]) -> usize {
+    bytes.windows(4).position(|w| w == name).unwrap()
+}
+
+fn word(bytes: &[u8], at: usize) -> usize {
+    u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+}
+
+/// Where the `n`th packet of a one-track file is, from its table of sizes.
+fn packet(bytes: &[u8], n: usize) -> std::ops::Range<usize> {
+    let table = find(bytes, b"stsz");
+    let size = |i| match word(bytes, table + 8) {
+        0 => word(bytes, table + 16 + 4 * i),
+        same => same,
+    };
+    let at = find(bytes, b"mdat") + 4 + (0..n).map(size).sum::<usize>();
+    at..at + size(n)
+}
+
+#[test]
+fn a_damaged_packet_is_silence_not_the_end() {
+    // Opus: no frames at all. AAC: elements the decoder calls unsupported.
+    for (name, n, garbage) in [("opus.mp4", 50, [0x03, 0x00]), ("aac.m4a", 24, [0xa0, 0xa0])] {
+        let (_dir, path) = patched(name, |bytes| {
+            let at = packet(bytes, n);
+            bytes[at].iter_mut().zip(garbage.iter().cycle()).for_each(|(b, g)| *b = *g);
+        });
+        let mut stream = Stream::open(&path).unwrap();
+        let (channels, rate) = (stream.channels(), stream.rate());
+        let pcm = rest(&mut stream);
+        assert_eq!(pcm.len(), rest(&mut open(name)).len(), "{name}");
+        let found: Vec<f64> = bursts(&pcm, channels, rate).iter().map(|&f| f as f64 / f64::from(rate)).collect();
+        assert_near(&found, &MARKS, 0.002);
+    }
+}
+
+#[test]
+fn the_opus_header_gain_is_applied() {
+    // -6 dB, in 1/256 dB, big-endian as `dOps` keeps it.
+    let (_dir, path) = patched("opus.mp4", |bytes| {
+        let at = find(bytes, b"dOps") + 4 + 8;
+        bytes[at..at + 2].copy_from_slice(&(-6i16 * 256).to_be_bytes());
+    });
+    let loudness = |pcm: &[i16]| pcm.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>().sqrt();
+    let quieter = loudness(&rest(&mut Stream::open(&path).unwrap())) / loudness(&rest(&mut open("opus.mp4")));
+    assert!((quieter - 0.501).abs() < 0.01, "{quieter}");
+}
+
+#[test]
+fn an_edit_list_of_two_parts_plays_both() {
+    // The empty edit and the media edit become two that follow on: one second
+    // from the end of the lead-in, then two more.
+    let (_dir, path) = patched("delayed.m4a", |bytes| {
+        let list = find(bytes, b"elst") + 4;
+        assert_eq!(word(bytes, list + 4), 2);
+        for (i, (duration, start)) in [(1000u32, 1024u32), (2000, 25_024)].into_iter().enumerate() {
+            let at = list + 8 + 12 * i;
+            bytes[at..at + 4].copy_from_slice(&duration.to_be_bytes());
+            bytes[at + 4..at + 8].copy_from_slice(&start.to_be_bytes());
+        }
+    });
+    let mut stream = Stream::open(&path).unwrap();
+    assert!((stream.duration() - 3.0).abs() < 0.05, "{}", stream.duration());
+    let found: Vec<f64> = bursts(&rest(&mut stream), 2, 24_000).iter().map(|&f| f as f64 / 24_000.0).collect();
+    assert_near(&found, &MARKS, 0.002);
+}
+
+#[test]
+fn an_mp3_with_a_large_cover_opens() {
+    // An ID3v2.3 tag holding a 4 MB picture.
+    let mut picture = b"\0image/png\0\x03\0".to_vec();
+    picture.resize(4 << 20, 0);
+    let size = picture.len() + 10;
+    let mut file = b"ID3\x03\0\0".to_vec();
+    file.extend((0..4).rev().map(|i| (size >> (7 * i)) as u8 & 0x7f));
+    file.extend_from_slice(b"APIC");
+    file.extend_from_slice(&(picture.len() as u32).to_be_bytes());
+    file.extend_from_slice(&[0, 0]);
+    file.extend(picture);
+    file.extend(std::fs::read(fixture("headerless.mp3")).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cover.mp3");
+    std::fs::write(&path, file).unwrap();
+
+    let mut stream = Stream::open(&path).unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!(rest(&mut stream), rest(&mut open("headerless.mp3")));
+}
+
+#[test]
+fn joined_mp3s_play_to_the_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("joined.mp3");
+    std::fs::write(&path, std::fs::read(fixture("lame.mp3")).unwrap().repeat(2)).unwrap();
+    let mut stream = Stream::open(&path).unwrap();
+    let whole = rest(&mut stream);
+    // The second part keeps its encoder's delay, after the first's padding.
+    assert!((6.0..6.1).contains(&stream.duration()), "{}", stream.duration());
+    let found: Vec<f64> = bursts(&whole, 2, 44_100).iter().map(|&f| f as f64 / 44_100.0).collect();
+    let wanted: Vec<f64> = MARKS.iter().copied().chain(MARKS.iter().map(|t| t + 3.03)).collect();
+    assert_near(&found, &wanted, 0.04);
+    // Past what the first header speaks for.
+    stream.seek(5.0).unwrap();
+    let from = &whole[(5.0 * 44_100.0) as usize * 2..];
+    let found = rest(&mut stream);
+    assert_eq!(found.len(), from.len());
+    let worst = found.iter().zip(from).map(|(&a, &b)| (i32::from(a) - i32::from(b)).abs()).max();
+    assert!(worst.unwrap() < 700, "off by {worst:?}");
 }

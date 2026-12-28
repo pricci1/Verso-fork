@@ -10,8 +10,9 @@ build = "build.rs"
 
 [dependencies]
 anyhow = { workspace = true }
-# The MP4 and MP3 readers, and the AAC-LC and MP3 decoders.
-symphonia = { version = "0.6.1", default-features = false, features = ["isomp4", "aac", "mp3"] }
+# The MP4 and MP3 readers, and the AAC-LC and MP3 decoders. Without "id3v2" an
+# MP3 with a large cover in front isn't recognised.
+symphonia = { version = "0.6.1", default-features = false, features = ["isomp4", "aac", "mp3", "id3v2"] }
 
 [build-dependencies]
 cc = { workspace = true, features = ["parallel"] }
