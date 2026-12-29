@@ -16,7 +16,8 @@
 # VERSO_TMP replaces /tmp, VERSO_FB replaces /dev/fb0 (VERSO_FB_SYSFS its
 # /sys/class/graphics folder), VERSO_LAUNCHER_BIN holds fake Kindle commands
 # and counting file tools, VERSO_PRETTYVERSION replaces
-# /etc/prettyversion.txt (the firmware version) and VERSO_UPSTART_DIR
+# /etc/prettyversion.txt (the firmware version), VERSO_USID_FILE replaces
+# /proc/usid (the model code) and VERSO_UPSTART_DIR
 # replaces /etc/upstart (the jobs that exist), VERSO_INPUT_DEVICES replaces
 # /proc/bus/input/devices; shared.sh lists its own.
 
@@ -43,6 +44,7 @@ DEVICE=Kindle
 
 FB_DUMP="${TMP}/verso-fb.dump"
 PRETTYVERSION="${VERSO_PRETTYVERSION:-/etc/prettyversion.txt}"
+USID_FILE="${VERSO_USID_FILE:-/proc/usid}"
 # Shrinks the title bar on old firmware (see the pause), run from a copy.
 TITLE_BAR_TOOL="${TMP}/verso-titlebar-$$"
 # The bar's real height while it's shrunk, so a launch after one that was
@@ -439,6 +441,27 @@ job_running() {
     return 1
 }
 
+# On Paperwhite 6 (2024) firmware 5.19.3.0.1, stopping minerva_service leaves
+# the running daemon behind holding /var/run/minerva.pid; restarting it then
+# wedges upstart in start/stopping and hangs acsbtfd's metrics IPC on BTenable
+# 0:1 for 90 s until SIGALRM kills acsbtfd and drops headphones (measured).
+# Only skip stopping minerva_service on that exact model and firmware.
+keep_minerva_service() {
+    fw="$(sed -n 's/^Kindle \([0-9.]*\).*/\1/p' "${PRETTYVERSION}" 2>/dev/null | head -n 1)"
+    [ "${fw}" = "5.19.3.0.1" ] || return 1
+    [ -r "${USID_FILE}" ] || return 1
+    code="$(awk 'NR == 1 {
+        s = toupper($0); gsub(/[^A-Z0-9]/, "", s)
+        first = substr(s, 1, 1)
+        if (first != "B" && first != "9" && length(s) >= 6) print substr(s, 4, 3)
+        exit
+    }' "${USID_FILE}" 2>/dev/null)"
+    case "${code}" in
+        349 | 346 | 33X | 33W | 3HA | 3H5 | 3H3 | 3H8 | 3J5 | 3JS) return 0 ;;
+    esac
+    return 1
+}
+
 # stop_job JOB: notes the job in the marker, then stops it without waiting
 # (a hung job mustn't hold restore).
 stop_job() {
@@ -469,6 +492,10 @@ stop_services() {
     fi
     stopped=""
     for job in ${SERVICES}; do
+        if [ "${job}" = "minerva_service" ] && keep_minerva_service; then
+            log "left Amazon's minerva_service alone: Paperwhite 6 on 5.19.3.0.1"
+            continue
+        fi
         job_running "${job}" && stop_job "${job}"
     done
     if ! grep -q '"stop_kindle_store"[[:space:]]*:[[:space:]]*false' "${APP_DIR}/data/settings.json" 2>/dev/null &&

@@ -489,7 +489,7 @@ fresh() {
     rm -rf "${R}" "${W}/tmp" "${W}/runs" "${W}/calls" "${W}/protocol" "${W}/steps" "${W}/rules" "${W}/rules.new" "${W}/sh-active" "${W}/ssh-running" "${W}/verso-running" "${W}/wifi-launch-state" "${W}"/prop-* "${W}/fake-dmesg" "${W}/deny-docs-rename" "${W}"/queue-* \
         "${W}"/default-* "${W}/tmp-free" "${W}/sysfs" "${W}/prettyversion" "${W}/no-unlock" "${W}/no-status-bar" "${W}/block-unlock" "${W}/waiting" \
         "${W}/upstart" "${W}/jobs" "${W}"/hang-stop-* "${W}"/fail-start-* "${W}/stop-hung" "${W}/wait-services" "${W}/verso-gone" \
-        "${W}/input-devices" "${W}/bt-sources"
+        "${W}/input-devices" "${W}/bt-sources" "${W}/usid"
     mkdir -p "${R}" "${W}/tmp" "${W}/sysfs" "${W}/upstart"
     for job in ${UPSTART_JOBS}; do
         : >"${W}/upstart/${job}.conf"
@@ -516,7 +516,7 @@ launch() {
             VERSO_STORAGE_ROOT="${R}" VERSO_TMP="${W}/tmp" VERSO_FB="${W}/fb" VERSO_FB_SYSFS="${W}/sysfs" VERSO_LAUNCHER_BIN="${W}/bin" \
             VERSO_UPSTART_DIR="${W}/upstart" VERSO_LAUNCHER_SHELL="${SH}" VERSO_START_TIMEOUT=2 VERSO_REFUSAL_WAIT=0 \
             VERSO_BOOT_ID="${W}/boot-id" VERSO_PRETTYVERSION="${W}/prettyversion" VERSO_INPUT_DEVICES="${W}/input-devices" \
-            VERSO_BT_SOURCES="${W}/bt-sources" \
+            VERSO_BT_SOURCES="${W}/bt-sources" VERSO_USID_FILE="${W}/usid" \
             setsid ${SH} "${R}/verso/verso.sh" </dev/null >/dev/null 2>&1 &
         wait $!
     ) 2>/dev/null
@@ -1621,6 +1621,39 @@ last_start="$(grep -n '^start ' "${W}/calls" | tail -n 1 | cut -d: -f1)"
 volumd_line="$(grep -n 'killall -CONT volumd' "${W}/calls" | cut -d: -f1)"
 [ "${bar_line}" -gt "${awesome_line}" ] || fail "the status bar started before awesome resumed"
 [ "${last_start}" -lt "${volumd_line}" ] || fail "a job started after volumd resumed"
+
+begin "Amazon's services: minerva_service kept only on Paperwhite 6 firmware 5.19.3.0.1"
+# PW6 (code 33X) on 5.19.3.0.1 leaves minerva_service alone.
+fresh
+: >"${W}/upstart/minerva_service.conf"
+echo "minerva_service start/running" >>"${W}/jobs"
+printf 'Kindle 5.19.3.0.1 (~~otaVersion~~)' >"${W}/prettyversion"
+printf 'G0033X0000000000\n' >"${W}/usid"
+: >"${W}/wait-services"
+launch
+runs_are "0.1.0"
+ui_restored_once
+services_once webreader kfxreader todo archive scanner statusbar
+! grep -qE '^(stop|start) .*minerva_service$' "${W}/calls" || fail "stopped minerva_service on PW6 5.19.3.0.1"
+logged "left Amazon's minerva_service alone: Paperwhite 6 on 5.19.3.0.1"
+# PW6 on another firmware still stops minerva_service.
+fresh
+: >"${W}/upstart/minerva_service.conf"
+echo "minerva_service start/running" >>"${W}/jobs"
+printf 'Kindle 5.18.5.0.1 (~~otaVersion~~)' >"${W}/prettyversion"
+printf 'G0033X0000000000\n' >"${W}/usid"
+: >"${W}/wait-services"
+launch
+services_once webreader kfxreader todo archive scanner statusbar minerva_service
+# Another model on 5.19.3.0.1 still stops minerva_service.
+fresh
+: >"${W}/upstart/minerva_service.conf"
+echo "minerva_service start/running" >>"${W}/jobs"
+printf 'Kindle 5.19.3.0.1 (~~otaVersion~~)' >"${W}/prettyversion"
+printf 'G001PX0000000000\n' >"${W}/usid"
+: >"${W}/wait-services"
+launch
+services_once webreader kfxreader todo archive scanner statusbar minerva_service
 
 begin "Amazon's services: the status bar still starting is stopped all the same"
 for state in start/pre-start start/post-start; do
