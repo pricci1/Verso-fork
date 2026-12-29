@@ -289,8 +289,14 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
   `wifid enable 0` alone doesn't stay off while `wirelessEnable` is 1 (back on
   within 1 s), and `wirelessEnable 1` alone sets `wifid enable` back to 1
   **(all measured)**.
-- **Bluetooth:** `com.lab126.btfd`: `BTstate` 0 off / 1 on, `BTenable` `1:1` /
-  `0:1` **(measured, PW6)**. `btfd` queues switches in order and reconnects
+- **Audio out:** firmware 5.19.3 has GStreamer 0.10 only, hard-float glibc, so
+  the static Verso can't load it. `mixersink stream-type=Music sync=true`
+  plays 16-bit PCM over Bluetooth. It takes about 0.9 s of audio ahead of what
+  is heard, on top of the pipe and queue before it, and reports the end that
+  early. `com.lab126.audiomgrd`
+  `audioOutputConnected` reads 1 with headphones **(measured, PW6)**.
+- **Bluetooth:** `com.lab126.btfd`: `BTstate` 0 off / 1 on (2 seen with
+  headphones connected), `BTenable` `1:1` / `0:1` **(measured, PW6)**. `btfd` queues switches in order and reconnects
   remembered devices itself; off just after on took ~20 s with `BTstate` still
   1. Airplane mode (our Wi-Fi off) takes Bluetooth down ~0.9 s later; a
   `BTenable 1:1` sent before it reads 0 is lost, sent after it's back in

@@ -3098,6 +3098,10 @@ readalong-error-taken = Something else is using KinAMP.
 readalong-error-bluetooth-off = Bluetooth is off. Narration is paused.
 readalong-error-audio-stopped = The audio stopped. Press Play to carry on.
 readalong-error-playback = Audio playback failed.
+readalong-error-player-stopped = Read along stopped unexpectedly. Press Play to try again.
+# $detail is the system's own description, in English.
+readalong-error-format = Couldn’t play this audio: { $detail }
+readalong-error-output = Couldn’t start the audio output: { $detail }
 readalong-error-ended-early = The audio ended before it became ready.
 readalong-error-stop-failed = The audio failed while stopping.
 readalong-error-no-space = Not enough free space for the narration audio.

@@ -10,6 +10,8 @@ repository.workspace = true
 anyhow = { workspace = true }
 crengine-sys = { path = "../crengine-sys" }
 mupdf-sys = { path = "../mupdf-sys" }
+# Read along's own audio engine and decoder process.
+verso-audio = { path = "../verso-audio" }
 # Base forms from user-installed Hunspell dictionaries.
 hunspell-sys = { path = "../hunspell-sys" }
 cosmic-text = { version = "0.19.0", default-features = false, features = ["std", "swash"] }

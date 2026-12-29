@@ -8,11 +8,14 @@
 //! `position_at` where that is.
 //!
 //! Decoding is `source`; blocking and file reads are the caller's to keep off
-//! the UI thread.
+//! the UI thread. `serve` is the decoder process that plays a `Stream`, and
+//! `protocol` what it and Verso say to each other.
 
 mod mask;
 mod mp4;
 mod opus;
+pub mod protocol;
+pub mod serve;
 mod sonic;
 mod source;
 mod tags;

@@ -10,6 +10,8 @@
 #                                                  (dist/kobo/components.json)
 #   scripts/stage.sh --launcher kindle|kobo        print a device's launcher
 #   scripts/stage.sh --check-elf PATH...           the ELF guard alone
+#   scripts/stage.sh --check-helper PATH           the guard for the one
+#                                                  binary linked to glibc
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -81,6 +83,22 @@ for path in sys.argv[1:]:
 PY
 }
 
+# The output helper loads the firmware's GStreamer, so it is the one binary
+# linked to the firmware's glibc: ARMv7 hard-float, the system loader, and
+# nothing newer than glibc 2.4.
+check_helper_elf() {
+    local out
+    out="$(LC_ALL=C readelf -h -lW -V "$1")"
+    grep -Eq '^ *Machine: +ARM$' <<<"$out" && grep -q 'hard-float ABI' <<<"$out" ||
+        { echo "stage.sh: $1: expected a hard-float ARM binary" >&2; exit 1; }
+    grep -q 'interpreter: /lib/ld-linux-armhf.so.3\]' <<<"$out" ||
+        { echo "stage.sh: $1: expected the Kindle's loader" >&2; exit 1; }
+    if grep -o 'GLIBC_[0-9.]*' <<<"$out" | grep -qvx 'GLIBC_2\.4'; then
+        echo "stage.sh: $1: needs a newer glibc than 2.4" >&2
+        exit 1
+    fi
+}
+
 # assemble_launcher PLATFORM: dist/<PLATFORM>/verso/verso.sh with the part
 # every launcher shares (dist/launcher/shared.sh) in place of its
 # "# @include shared.sh" line, so the launcher is one file.
@@ -102,6 +120,12 @@ assemble_launcher() {
 if [ "${1:-}" = "--launcher" ]; then
     [ "$#" -eq 2 ] || { echo "usage: $0 --launcher kindle|kobo" >&2; exit 2; }
     assemble_launcher "$2"
+    exit 0
+fi
+
+if [ "${1:-}" = "--check-helper" ]; then
+    [ "$#" -eq 2 ] || { echo "usage: $0 --check-helper PATH" >&2; exit 2; }
+    check_helper_elf "$2"
     exit 0
 fi
 
@@ -151,6 +175,8 @@ else
     copy kual dist/kindle/extensions/verso/menu.json
     copy scriptlet dist/kindle/documents/Verso.sh
     copy tools "$BIN/verso-titlebar"
+    copy tools target/kindle-audio/verso-audioout
+    check_helper_elf target/kindle-audio/verso-audioout
     check_kindle_elf "$BIN/verso" "$BIN/verso-mdns" "$BIN/verso-titlebar"
 fi
 check_kindle_elf "$SSH/dropbear" "$SSH/sftp-server"
@@ -196,6 +222,8 @@ $TP/libwebp/PATENTS libwebp-PATENTS.txt
 $TP/hunspell/COPYING.MPL Hunspell-MPL-1.1.txt
 $TP/hunspell/license.hunspell Hunspell-license.txt
 $TP/hunspell/license.myspell MySpell-license.txt
+$TP/opus/COPYING libopus-COPYING.txt
+crates/verso-audio/sonic/COPYING Sonic-Apache-2.0.txt
 $TP/mupdf/resources/fonts/urw/OFL.txt MuPDF-URW-OFL.txt
 assets/fonts/Inter-LICENSE.txt Inter-LICENSE.txt
 assets/fonts/NotoSans-LICENSE.txt NotoSans-LICENSE.txt

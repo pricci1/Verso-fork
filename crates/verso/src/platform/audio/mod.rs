@@ -1,13 +1,15 @@
 //! The audio player behind Read along; `readalong::worker` is its only caller.
-//! `open` picks the player: KinAMP on the Kindle, mpv in the simulator's
-//! window, and a silent scripted one headless, so captures and tests are
-//! repeatable. `VERSO_SIM_AUDIO=kinamp` runs the Kindle's in the simulator.
+//! `open` picks the player: KinAMP on the Kindle (or `builtin`, on trial), mpv
+//! in the simulator's window, and a silent scripted one headless, so captures
+//! and tests are repeatable. `VERSO_SIM_AUDIO=kinamp` or `builtin` runs one of
+//! the Kindle's in the simulator.
 
 use anyhow::Result;
 use std::path::Path;
 #[cfg(feature = "desktop")]
 use std::sync::atomic::{AtomicU8, Ordering};
 
+pub mod builtin;
 pub mod kinamp;
 #[cfg(feature = "desktop")]
 mod mpv;
@@ -21,6 +23,7 @@ pub enum Sim {
     Mpv,
     Script,
     Kinamp,
+    Builtin,
 }
 
 #[cfg(feature = "desktop")]
@@ -141,6 +144,7 @@ pub fn found() -> Found {
     match SIM.load(Ordering::Relaxed) {
         x if x == Sim::Mpv as u8 => return Found::Simulator { name: "mpv" },
         x if x == Sim::Script as u8 => return Found::Simulator { name: "the silent scripted player" },
+        x if x == Sim::Builtin as u8 => return Found::Simulator { name: "Verso's own" },
         _ => {}
     }
     let setup = kinamp::Setup::device();
@@ -171,8 +175,13 @@ pub fn open() -> Box<dyn Adapter> {
     return match SIM.load(Ordering::Relaxed) {
         x if x == Sim::Script as u8 => Box::new(scripted::Scripted::new(scripted::clock())),
         x if x == Sim::Kinamp as u8 => Box::new(kinamp::Kinamp::new(kinamp::Setup::device())),
+        x if x == Sim::Builtin as u8 => Box::new(builtin::Builtin::new(builtin::Setup::device())),
         _ => Box::new(mpv::Mpv::new("mpv", &[])),
     };
     #[cfg(not(feature = "desktop"))]
-    Box::new(kinamp::Kinamp::new(kinamp::Setup::device()))
+    if builtin::chosen() {
+        Box::new(builtin::Builtin::new(builtin::Setup::device()))
+    } else {
+        Box::new(kinamp::Kinamp::new(kinamp::Setup::device()))
+    }
 }

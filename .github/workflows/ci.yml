@@ -91,9 +91,10 @@ jobs:
         if: matrix.platform == 'kindle'
         run: |
           scripts/build-ssh.sh
+          scripts/build-audioout.sh
           scripts/build-wordforms.sh
           tar -cf kindle.tar target/armv7-unknown-linux-musleabihf/release/{verso,verso-mdns,verso-titlebar} \
-            target/kindle-ssh/bin target/wordforms/ru.vwf
+            target/kindle-ssh/bin target/kindle-audio/verso-audioout target/wordforms/ru.vwf
       - name: Collect Kobo package inputs
         if: matrix.platform == 'kobo'
         run: |

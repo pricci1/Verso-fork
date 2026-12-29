@@ -3194,6 +3194,7 @@ dependencies = [
  "unicode-script",
  "unicode-segmentation",
  "ureq",
+ "verso-audio",
  "verso-dict",
  "verso-mdns",
  "verso-update",
@@ -3209,6 +3210,7 @@ version = "0.6.8"
 dependencies = [
  "anyhow",
  "cc",
+ "libc",
  "symphonia",
  "tempfile",
 ]

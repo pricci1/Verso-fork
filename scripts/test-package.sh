@@ -6,8 +6,8 @@
 # - the user guide is in the app component in each manifest and in each
 #   first-install zip (verso/guide/user-guide.md);
 # - the two releases fit in one GitHub Release (scripts/release-assets.sh);
-# - the five Kindle binaries and the four Kobo ones, as staged, pass
-#   stage.sh's ELF guard, and the guard refuses a binary built for this
+# - the five static Kindle binaries and the four Kobo ones, as staged, pass
+#   stage.sh's ELF guard, the output helper passes its own, and the guard refuses a binary built for this
 #   computer.
 #
 #   scripts/test-package.sh
@@ -85,6 +85,8 @@ S=target/package/stage
 scripts/stage.sh --check-elf "$S/app/verso" "$S/tools/verso-mdns" "$S/tools/verso-titlebar" \
     "$S/tools/dropbear" "$S/tools/sftp-server" || fail "a staged Kindle binary fails the ELF guard"
 echo "ok: the five staged Kindle binaries pass the ELF guard"
+scripts/stage.sh --check-helper "$S/tools/verso-audioout" || fail "the staged output helper fails its guard"
+echo "ok: the staged output helper passes its guard"
 K=target/package/stage-kobo
 scripts/stage.sh --check-elf "$K/app/verso" "$K/tools/verso-mdns" "$K/tools/dropbear" "$K/tools/sftp-server" ||
     fail "a staged Kobo binary fails the ELF guard"

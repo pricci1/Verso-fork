@@ -36,6 +36,7 @@ else
     cargo kindle-dev
 fi
 scripts/build-ssh.sh
+scripts/build-audioout.sh
 scripts/build-wordforms.sh
 cargo build --quiet -p verso-update --bin verso-release
 # The same component folders a release is made from, and

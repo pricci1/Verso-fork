@@ -108,6 +108,14 @@ fn main() {
         }
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some(verso_audio::protocol::ARG) {
+        logging::init_tagged("narrate");
+        if let Err(e) = platform::audio::builtin::run_child() {
+            log::error!("narrate: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--restore-fb-grayscale") {
         if let Some(val) = std::env::args().nth(2).and_then(|s| s.parse::<u8>().ok()) {
             platform::restore_fb_grayscale(val);

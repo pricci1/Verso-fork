@@ -88,6 +88,7 @@ package manager) and make sure `zig` is on `PATH`.
 | `cargo test` | Run workspace unit and integration tests. |
 | `cargo test -p verso <filter>` | Run targeted tests while iterating. |
 | `cargo kindle-build` | Static release build for Kindles (`verso`, `verso-mdns`, `verso-titlebar`). |
+| `scripts/build-audioout.sh` | Build Read along's output helper, `verso-audioout` (glibc, hard-float). |
 | `cargo clippy --all-targets -- -D warnings` | Lint the desktop build (also check `--no-default-features --features kindle` for Kindle code). |
 | `cargo fmt --check` | Check formatting against `rustfmt.toml`. |
 | `scripts/test-launcher.sh` | Power-loss and rollback test suite for `verso.sh` using fake Kindle commands. |
@@ -123,6 +124,8 @@ Copy any test EPUBs into the gitignored `testbooks/` folder (or pass
   `VERSO_SIM_AUDIO=mpv` (headless narration plays on mpv, not a scripted clock).
 - **Read along:** the simulator plays narration with `mpv`, which must be on
   `PATH`. `cargo test -p verso mpv -- --ignored` checks the player against it.
+  `VERSO_SIM_AUDIO=builtin` runs Verso's own player instead, with the helper
+  `VERSO_AUDIOOUT` names; `AUDIOOUT_SINK` replaces its Kindle-only sink.
 
 ### Testing on a Kindle
 
