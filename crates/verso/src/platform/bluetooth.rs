@@ -25,8 +25,10 @@ pub fn bring_back(asked: &dyn Fn()) -> Result<()> {
 }
 
 /// Stops `btfd` disconnecting headphones 20 minutes after they connected, by
-/// asking for a radio that is on to be on. Does nothing if it is off or on its
-/// way off, as asking would turn it on.
+/// asking, as the screen reader does, for a radio that is on to be on. `btfd`
+/// then runs no such timer, for anything, until the radio is turned off
+/// (docs/kindle-notes.md, "Headphone idle timer"). Does nothing if it is off
+/// or on its way off, as asking would turn it on.
 #[cfg(feature = "kindle")]
 pub fn keep_connected() -> Result<()> {
     imp::keep_connected()

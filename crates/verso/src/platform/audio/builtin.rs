@@ -10,7 +10,8 @@
 //! only here is the device: the helper can't tell headphones that left from
 //! ones that are playing, so Bluetooth and `audiomgrd` are asked while it
 //! plays. And Bluetooth drops headphones 20 minutes after they connect, sound
-//! or not, unless asked to keep them, which starting and resuming do.
+//! or not, unless asked to keep them, which starting and resuming do. What is
+//! asked outlasts narration (`platform::bluetooth::keep_connected`).
 
 use super::{Adapter, Notice, State, Status};
 use anyhow::{Result, ensure};
