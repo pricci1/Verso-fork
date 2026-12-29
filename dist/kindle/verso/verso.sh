@@ -53,6 +53,12 @@ TITLE_BAR_MIN=10
 
 # Wi-Fi transfer (crates/verso/src/transfer/mod.rs has the same names).
 TRANSFER_FIREWALL="${TMP}/verso-transfer-firewall"
+# Read along's own player adds the screen reader's claim on Bluetooth, so the
+# headphones outlast Amazon's 20 minutes, and notes it here; btfd notes who
+# claims the radio in the other file
+# (crates/verso/src/platform/audio/builtin.rs).
+BT_CLAIM="${TMP}/verso-bt-claim"
+BT_SOURCES="${VERSO_BT_SOURCES:-/var/local/system/bt_source_state.conf}"
 # Calibre's search opens UDP port 8134 with this marker
 # (crates/verso/src/calibre/connection.rs).
 CALIBRE_FIREWALL="${TMP}/verso-calibre-firewall"
@@ -192,6 +198,23 @@ restore_bluetooth() {
     done
     lipc-set-prop com.lab126.btfd BTenable 1:1
     log "turned Bluetooth back on after airplane mode"
+}
+
+# Gives back the claim a Verso that died didn't, so the headphones' 20-minute
+# timer runs again. Only beside the claim Kindle Settings made: giving up the
+# only one turns Bluetooth off.
+release_bluetooth_claim() {
+    [ -f "${BT_CLAIM}" ] || return 0
+    case "$(lipc-get-prop com.lab126.btfd currentBTOperatingMode 2>/dev/null)" in
+        0) ;;
+        2 | 3)
+            grep -qx 'MAJOR_SOURCE_SETTINGS=1' "${BT_SOURCES}" 2>/dev/null || return 0
+            lipc-set-prop com.lab126.btfd BTenable 0:1 || return 0
+            log "gave back Read along's claim on Bluetooth"
+            ;;
+        *) return 0 ;;
+    esac
+    rm -f "${BT_CLAIM}"
 }
 
 # Automatic Wi-Fi switched Wi-Fi: put back the state Verso noted before its
@@ -387,6 +410,8 @@ restore() {
         rm -f "${CALIBRE_FIREWALL}"
         log "closed UDP port 8134, left open by calibre"
     fi
+    # Before restore_wifi: airplane mode notes the claims to bring back.
+    release_bluetooth_claim
     restore_wifi
     restore_services
     log "done"

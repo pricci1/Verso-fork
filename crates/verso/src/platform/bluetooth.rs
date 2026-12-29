@@ -24,14 +24,29 @@ pub fn bring_back(asked: &dyn Fn()) -> Result<()> {
     imp::bring_back(asked)
 }
 
-/// Stops `btfd` disconnecting headphones 20 minutes after they connected, by
-/// asking, as the screen reader does, for a radio that is on to be on. `btfd`
-/// then runs no such timer, for anything, until the radio is turned off
-/// (docs/kindle-notes.md, "Headphone idle timer"). Does nothing if it is off
-/// or on its way off, as asking would turn it on.
+/// Who claims Bluetooth, as `btfd`'s `currentBTOperatingMode`: 0 nobody, 1 the
+/// screen reader, 2 Kindle Settings or an audio app, 3 both. Only in 2 does it
+/// disconnect headphones 20 minutes after they connected.
 #[cfg(feature = "kindle")]
-pub fn keep_connected() -> Result<()> {
-    imp::keep_connected()
+pub fn operating_mode() -> Option<u32> {
+    imp::operating_mode()
+}
+
+/// Whether Kindle Settings claims the radio, so that giving up another claim
+/// leaves it on.
+#[cfg(feature = "kindle")]
+pub fn settings_claim() -> bool {
+    imp::settings_claim()
+}
+
+/// Adds or gives up the claim `btfd` counts as its screen reader's
+/// (`BTenable` source 1). Does nothing for one to add while the radio is off or
+/// on its way off, as that would turn it on. Giving up the only claim turns
+/// the radio off, so see `settings_claim` first (docs/kindle-notes.md,
+/// "Headphone idle timer").
+#[cfg(feature = "kindle")]
+pub fn screen_reader_claim(add: bool) -> Result<()> {
+    imp::screen_reader_claim(add)
 }
 
 /// Turns Bluetooth on or off and waits until the device reports it, which
@@ -93,12 +108,27 @@ mod imp {
         switch(true, asked)
     }
 
-    pub fn keep_connected() -> Result<()> {
-        if staying_on() {
-            log::info!("bluetooth: asking it to keep the headphones");
-            send(true)?;
+    /// Where `btfd` notes who claims the radio. Only read.
+    const SOURCES: &str = "/var/local/system/bt_source_state.conf";
+
+    pub fn operating_mode() -> Option<u32> {
+        let output = Command::new("lipc-get-prop").args(["-i", SERVICE, "currentBTOperatingMode"]).output().ok()?;
+        let mode = std::str::from_utf8(output.stdout.trim_ascii()).ok()?.parse().ok()?;
+        output.status.success().then_some(mode)
+    }
+
+    pub fn settings_claim() -> bool {
+        std::fs::read_to_string(SOURCES)
+            .is_ok_and(|sources| sources.lines().any(|line| line.trim() == "MAJOR_SOURCE_SETTINGS=1"))
+    }
+
+    pub fn screen_reader_claim(add: bool) -> Result<()> {
+        if add && !staying_on() {
+            return Ok(());
         }
-        Ok(())
+        let keeps = if add { "asking it to keep the headphones" } else { "letting their 20-minute timer run again" };
+        log::info!("bluetooth: {keeps}");
+        send(add)
     }
 
     pub fn set_enabled(on: bool) -> Result<()> {

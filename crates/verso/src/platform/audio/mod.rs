@@ -116,6 +116,9 @@ pub trait Adapter {
     /// Where narration of the open track ends, in its seconds. A player that
     /// can't tell the end of a track from lost output goes by it.
     fn narrated_until(&mut self, _end: f64) {}
+    /// Narration is over with the session still open: stopped, finished or
+    /// failed. Not said for a pause or between two files; `close` implies it.
+    fn narration_ended(&mut self) {}
     fn set_speed(&mut self, speed: f64) -> Result<()>;
     fn supports_speed(&self) -> bool;
     /// Ends the session, waiting a bounded time for the player to go. False if

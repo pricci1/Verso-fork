@@ -489,7 +489,7 @@ fresh() {
     rm -rf "${R}" "${W}/tmp" "${W}/runs" "${W}/calls" "${W}/protocol" "${W}/steps" "${W}/rules" "${W}/rules.new" "${W}/sh-active" "${W}/ssh-running" "${W}/verso-running" "${W}/wifi-launch-state" "${W}"/prop-* "${W}/fake-dmesg" "${W}/deny-docs-rename" "${W}"/queue-* \
         "${W}"/default-* "${W}/tmp-free" "${W}/sysfs" "${W}/prettyversion" "${W}/no-unlock" "${W}/no-status-bar" "${W}/block-unlock" "${W}/waiting" \
         "${W}/upstart" "${W}/jobs" "${W}"/hang-stop-* "${W}"/fail-start-* "${W}/stop-hung" "${W}/wait-services" "${W}/verso-gone" \
-        "${W}/input-devices"
+        "${W}/input-devices" "${W}/bt-sources"
     mkdir -p "${R}" "${W}/tmp" "${W}/sysfs" "${W}/upstart"
     for job in ${UPSTART_JOBS}; do
         : >"${W}/upstart/${job}.conf"
@@ -516,6 +516,7 @@ launch() {
             VERSO_STORAGE_ROOT="${R}" VERSO_TMP="${W}/tmp" VERSO_FB="${W}/fb" VERSO_FB_SYSFS="${W}/sysfs" VERSO_LAUNCHER_BIN="${W}/bin" \
             VERSO_UPSTART_DIR="${W}/upstart" VERSO_LAUNCHER_SHELL="${SH}" VERSO_START_TIMEOUT=2 VERSO_REFUSAL_WAIT=0 \
             VERSO_BOOT_ID="${W}/boot-id" VERSO_PRETTYVERSION="${W}/prettyversion" VERSO_INPUT_DEVICES="${W}/input-devices" \
+            VERSO_BT_SOURCES="${W}/bt-sources" \
             setsid ${SH} "${R}/verso/verso.sh" </dev/null >/dev/null 2>&1 &
         wait $!
     ) 2>/dev/null
@@ -1187,6 +1188,28 @@ absent "${W}/tmp/verso-calibre-firewall"
 ! grep -q 'preventScreenSaver' "${W}/calls" || fail "touched keep-awake"
 [ "$(cat "${W}/rules")" = "INPUT -p tcp --dport 22 -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT" ] ||
     fail "firewall rules left: $(cat "${W}/rules")"
+
+# Who claims Bluetooth, Kindle Settings' claim, what is sent, and whether the
+# note stays.
+for case in "3 1 0:1 gone" "2 1 0:1 gone" "3 0 - stays" "1 1 - stays" "0 1 - gone"; do
+    # shellcheck disable=SC2086 # one word each
+    set -- ${case}
+    begin "Read along's Bluetooth claim left by a crash: mode $1, Settings $2"
+    fresh
+    : >"${W}/tmp/verso-bt-claim"
+    echo "$1" >"${W}/prop-currentBTOperatingMode"
+    printf '[g]\nCOPY_FM_MAJOR_SOURCE_SETTINGS=1\nMAJOR_SOURCE_SETTINGS=%s\n' "$2" >"${W}/bt-sources"
+    echo crash >"${W}/queue-0.1.0"
+    launch
+    runs_are "0.1.0"
+    sent="$(sed -n 's/^lipc-set-prop com.lab126.btfd BTenable //p' "${W}/calls")"
+    [ "${sent:--}" = "$3" ] || fail "sent '${sent}', expected '$3'"
+    if [ "$4" = gone ]; then
+        absent "${W}/tmp/verso-bt-claim"
+    else
+        [ -f "${W}/tmp/verso-bt-claim" ] || fail "forgot the claim it couldn't give back"
+    fi
+done
 
 begin "Amazon's auto brightness: paused while Verso runs, back on after a crash"
 fresh

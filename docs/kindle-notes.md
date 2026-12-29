@@ -306,7 +306,9 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
   is turned off. With `MAJOR_SOURCE_SETTINGS=1` in
   `/var/local/system/bt_source_state.conf`, `0:1` then gives mode 2 again and
   the 1200 s start over, radio and headphones staying on; so it doesn't turn
-  off a radio that Settings turned on **(measured, PW6)**. From
+  off a radio that Settings turned on **(measured, PW6)**. Verso's own player
+  sends `1:1` only in mode 2 and `0:1` when narration ends, only with that
+  setting; `verso.sh` does the same after a crash. From
   `libacsbtfdlib` 5.19.3.0.1, not tried: without that setting or an Audible or
   TTS source, `0:1` turns the radio off; `0:6` drops both sources and turns it
   off; a reboot without the screen reader drops source 1.

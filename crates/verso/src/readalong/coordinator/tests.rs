@@ -24,6 +24,8 @@ struct Deck {
     holds_on_close: bool,
     /// What `narrated_until` last said.
     narrated: Option<f64>,
+    /// How often `narration_ended` was said.
+    ended: usize,
 }
 
 #[derive(Clone, Default)]
@@ -88,6 +90,9 @@ impl Adapter for Fake {
     }
     fn narrated_until(&mut self, end: f64) {
         self.0.borrow_mut().narrated = Some(end);
+    }
+    fn narration_ended(&mut self) {
+        self.0.borrow_mut().ended += 1;
     }
     fn set_speed(&mut self, speed: f64) -> Result<()> {
         self.0.borrow_mut().log.push(format!("speed {speed}"));
@@ -324,6 +329,33 @@ fn stop_releases_the_file_and_close_removes_everything() {
     let _files = c.close();
     assert_eq!(fake.take_log(), ["stop", "close"]);
     assert_eq!(fake.files(), ["a"]);
+}
+
+#[test]
+fn the_player_hears_that_narration_ended_but_not_of_pauses_or_the_next_file() {
+    let (mut c, fake) = playing();
+    let ended = || fake.0.borrow().ended;
+    c.pause();
+    c.resume();
+    // On to the second file, and then to the end of the book.
+    for (state, said) in [(State::Loading, 0), (State::Ended, 1)] {
+        fake.set(Player::Ended);
+        c.poll();
+        c.poll();
+        assert_eq!((c.status().state, ended()), (state, said));
+        fake.ready();
+        c.poll();
+    }
+
+    let (mut c, fake) = playing();
+    c.stop();
+    c.poll();
+    assert_eq!((c.status().state, fake.0.borrow().ended), (State::Idle, 1));
+
+    let (mut c, fake) = playing();
+    fake.set(Player::Error);
+    c.poll();
+    assert_eq!((c.status().state, fake.0.borrow().ended), (State::Error, 1));
 }
 
 #[test]

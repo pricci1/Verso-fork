@@ -4,7 +4,7 @@
 use super::*;
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter};
 use std::process::Command as Program;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The process's ends.
@@ -36,8 +36,13 @@ impl Process {
 struct Device {
     radio: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
-    /// How often the headphones were asked to stay.
-    kept: Arc<AtomicUsize>,
+    /// `btfd`'s mode; above 3, unreadable.
+    mode: Arc<AtomicU32>,
+    settings: Arc<AtomicBool>,
+    /// The claims added (true) and given up.
+    claims: Arc<Mutex<Vec<bool>>>,
+    /// Holds the claim's note.
+    dir: tempfile::TempDir,
     /// The other ends of the process last started.
     process: Arc<Mutex<Option<Process>>>,
 }
@@ -54,10 +59,13 @@ fn player(silent: Duration, child: impl Fn() -> Option<Child> + Send + 'static) 
     let device = Device {
         radio: Arc::new(AtomicBool::new(true)),
         connected: Arc::new(AtomicBool::new(true)),
-        kept: Arc::default(),
+        mode: Arc::new(AtomicU32::new(TIMED)),
+        settings: Arc::new(AtomicBool::new(true)),
+        claims: Arc::default(),
+        dir: tempfile::tempdir().unwrap(),
         process: Arc::default(),
     };
-    let kept = device.kept.clone();
+    let (mode, settings, claims) = (device.mode.clone(), device.settings.clone(), device.claims.clone());
     let (radio, connected, started) = (device.radio.clone(), device.connected.clone(), device.process.clone());
     let setup = Setup {
         helper: "audioout".into(),
@@ -70,9 +78,13 @@ fn player(silent: Duration, child: impl Fn() -> Option<Child> + Send + 'static) 
         bluetooth: Box::new(move || Some(radio.load(Ordering::SeqCst))),
         connected: Box::new(move || Some(connected.load(Ordering::SeqCst))),
         focus: Box::new(|| {}),
-        keep_connected: Box::new(move || {
-            kept.fetch_add(1, Ordering::SeqCst);
+        mode: Box::new(move || Some(mode.load(Ordering::SeqCst)).filter(|&mode| mode <= BOTH)),
+        settings_claim: Box::new(move || settings.load(Ordering::SeqCst)),
+        claim: Box::new(move |add| {
+            claims.lock().unwrap().push(add);
+            true
         }),
+        claim_marker: device.dir.path().join("claim"),
         output_check: Duration::ZERO,
         silent,
     };
@@ -164,7 +176,7 @@ fn headphones_that_leave_pause_it_and_play_goes_back_over_what_was_lost() {
 #[test]
 fn headphones_are_asked_to_stay_only_when_playback_starts_with_them_connected() {
     let (mut player, device) = player(LONG, || None);
-    let kept = || device.kept.load(Ordering::SeqCst);
+    let kept = || device.claims.lock().unwrap().len();
     player.open(Path::new("book.m4a"), 0.0, true, 1.0).unwrap();
     assert_eq!(kept(), 0, "opened paused");
     player.set_paused(false).unwrap();
@@ -185,6 +197,62 @@ fn headphones_are_asked_to_stay_only_when_playback_starts_with_them_connected() 
     player.stop().unwrap();
     player.open(Path::new("book.m4a"), 0.0, false, 1.0).unwrap();
     assert_eq!(kept(), 2);
+
+    // Where no timer runs there is nothing to stop, and no claim to call ours.
+    for mode in [0, 1, BOTH, 9] {
+        device.mode.store(mode, Ordering::SeqCst);
+        player.set_paused(false).unwrap();
+        assert_eq!(kept(), 2, "mode {mode}");
+    }
+}
+
+#[test]
+fn the_claim_is_given_back_at_the_end_only_where_bluetooth_stays_on() {
+    // The mode and Settings' claim at the end; whether ours is given back, and
+    // whether it is still to be.
+    for (mode, settings, given, still) in [
+        (BOTH, true, true, false),
+        // Not yet seen by `btfd`.
+        (TIMED, true, true, false),
+        // It is the only claim, or the one that keeps the radio on: off it goes.
+        (BOTH, false, false, true),
+        (1, true, false, true),
+        (9, true, false, true),
+        (0, true, false, false),
+    ] {
+        let (mut player, device) = player(LONG, || None);
+        let claims = || device.claims.lock().unwrap().clone();
+        player.open(Path::new("book.m4a"), 0.0, false, 1.0).unwrap();
+        device.mode.store(BOTH, Ordering::SeqCst);
+        // Neither a pause nor the change of file ends narration.
+        player.set_paused(true).unwrap();
+        player.stop().unwrap();
+        assert_eq!(claims(), [true]);
+
+        device.mode.store(mode, Ordering::SeqCst);
+        device.settings.store(settings, Ordering::SeqCst);
+        player.narration_ended();
+        let expected: &[bool] = if given { &[true, false] } else { &[true] };
+        assert_eq!(claims(), expected, "mode {mode}, Settings {settings}");
+        assert_eq!(device.dir.path().join("claim").exists(), still, "mode {mode}, Settings {settings}");
+
+        // Closing tries what is left, once it can be done.
+        device.mode.store(BOTH, Ordering::SeqCst);
+        device.settings.store(true, Ordering::SeqCst);
+        assert!(player.close());
+        let expected: &[bool] = if given || still { &[true, false] } else { &[true] };
+        assert_eq!(claims(), expected, "mode {mode}, Settings {settings}");
+    }
+}
+
+#[test]
+fn a_claim_that_is_not_ours_is_left_alone() {
+    let (mut player, device) = player(LONG, || None);
+    device.mode.store(BOTH, Ordering::SeqCst);
+    player.open(Path::new("book.m4a"), 0.0, false, 1.0).unwrap();
+    player.narration_ended();
+    assert!(player.close());
+    assert!(device.claims.lock().unwrap().is_empty());
 }
 
 #[test]

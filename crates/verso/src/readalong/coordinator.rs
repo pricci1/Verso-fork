@@ -393,10 +393,11 @@ impl Coordinator {
             return self.fail_after_stop(Notice::of("readalong-error-remove", e));
         }
         match self.pending.take() {
-            Some(Then::Play(index)) => self.load(index, None),
+            Some(Then::Play(index)) => return self.load(index, None),
             Some(Then::End) => self.state = State::Ended,
             Some(Then::Idle) | None => self.state = State::Idle,
         }
+        self.player.narration_ended();
     }
 
     fn remove_resource(&mut self) -> Result<()> {
@@ -441,6 +442,7 @@ impl Coordinator {
         self.state = if recoverable && clean && !self.releasing { State::Idle } else { State::Error };
         self.error = Some(message);
         self.errors += 1;
+        self.player.narration_ended();
     }
 }
 

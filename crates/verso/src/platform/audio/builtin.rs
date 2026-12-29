@@ -9,9 +9,13 @@
 //! A track has its own process, so letting it go is ending it. What is known
 //! only here is the device: the helper can't tell headphones that left from
 //! ones that are playing, so Bluetooth and `audiomgrd` are asked while it
-//! plays. And Bluetooth drops headphones 20 minutes after they connect, sound
-//! or not, unless asked to keep them, which starting and resuming do. What is
-//! asked outlasts narration (`platform::bluetooth::keep_connected`).
+//! plays.
+//!
+//! Bluetooth also drops headphones 20 minutes after they connect, sound or
+//! not. Starting and resuming stop that timer by adding the screen reader's
+//! claim on the radio, and the end of narration gives the claim back
+//! (docs/kindle-notes.md, "Headphone idle timer"). `CLAIM_MARKER` says it is
+//! Verso's, also to the launcher, which gives back what a Verso that died left.
 
 use super::{Adapter, Notice, State, Status};
 use anyhow::{Result, ensure};
@@ -26,6 +30,16 @@ const NO_BLUETOOTH: Notice = Notice::new("readalong-error-no-bluetooth");
 const BLUETOOTH_OFF: Notice = Notice::new("readalong-error-bluetooth-off");
 const AUDIO_STOPPED: Notice = Notice::new("readalong-error-audio-stopped");
 const STOPPED: Notice = Notice::new("readalong-error-player-stopped");
+
+/// There while the screen reader's claim on Bluetooth is Verso's
+/// (dist/kindle/verso/verso.sh has the same name).
+const CLAIM_MARKER: &str = "/tmp/verso-bt-claim";
+/// `btfd`'s modes: who claims Bluetooth. Its idle disconnect runs only with
+/// Kindle Settings' claim or an audio app's alone.
+const UNCLAIMED: u32 = 0;
+const TIMED: u32 = 2;
+/// The screen reader's claim beside that one.
+const BOTH: u32 = 3;
 
 /// How far before the spot where output was lost Play starts again.
 const REPLAY: f64 = 5.0;
@@ -56,8 +70,14 @@ pub struct Setup {
     pub connected: Box<Ask>,
     /// Takes the music stream's audio focus.
     pub focus: Box<dyn Fn() + Send>,
-    /// Stops the timer that would disconnect the headphones.
-    pub keep_connected: Box<dyn Fn() + Send>,
+    /// Who claims Bluetooth: `btfd`'s mode.
+    pub mode: Box<dyn Fn() -> Option<u32> + Send>,
+    /// Whether Kindle Settings claims it, so that it stays on without ours.
+    pub settings_claim: Box<dyn Fn() -> bool + Send>,
+    /// Adds (true) or gives up the screen reader's claim; true if sent.
+    pub claim: Box<dyn Fn(bool) -> bool + Send>,
+    /// `CLAIM_MARKER`.
+    pub claim_marker: PathBuf,
     /// Between looks at the two while playing.
     pub output_check: Duration,
     /// A process that should be reporting and says nothing this long is stuck.
@@ -75,7 +95,10 @@ impl Setup {
             bluetooth: Box::new(device::bluetooth),
             connected: Box::new(device::connected),
             focus: Box::new(device::focus),
-            keep_connected: Box::new(device::keep_connected),
+            mode: Box::new(device::mode),
+            settings_claim: Box::new(device::settings_claim),
+            claim: Box::new(device::claim),
+            claim_marker: PathBuf::from(CLAIM_MARKER),
             output_check: Duration::from_secs(2),
             silent: Duration::from_secs(30),
         }
@@ -111,10 +134,17 @@ mod device {
         }
     }
 
-    pub fn keep_connected() {
-        if let Err(e) = crate::platform::bluetooth::keep_connected() {
-            log::warn!("read-along: {e:#}");
-        }
+    pub fn mode() -> Option<u32> {
+        crate::platform::bluetooth::operating_mode()
+    }
+
+    pub fn settings_claim() -> bool {
+        crate::platform::bluetooth::settings_claim()
+    }
+
+    pub fn claim(add: bool) -> bool {
+        let sent = crate::platform::bluetooth::screen_reader_claim(add);
+        sent.inspect_err(|e| log::warn!("read-along: {e:#}")).is_ok()
     }
 }
 
@@ -131,7 +161,17 @@ mod device {
 
     pub fn focus() {}
 
-    pub fn keep_connected() {}
+    pub fn mode() -> Option<u32> {
+        None
+    }
+
+    pub fn settings_claim() -> bool {
+        false
+    }
+
+    pub fn claim(_add: bool) -> bool {
+        false
+    }
 }
 
 /// Starts this same executable as the decoder process, killed by the kernel if
@@ -295,11 +335,45 @@ impl Builtin {
         }
     }
 
-    /// For playback that starts or resumes with headphones connected. Never
-    /// unless the radio reads on: asking would turn it on.
+    /// For playback that starts or resumes with headphones connected: stops
+    /// the timer that would disconnect them. Only where it runs, so that the
+    /// claim given back later is ours, and never unless the radio reads on:
+    /// claiming would turn it on.
     fn keep_connected(&self) {
-        if (self.setup.bluetooth)() == Some(true) && (self.setup.connected)() == Some(true) {
-            (self.setup.keep_connected)();
+        let setup = &self.setup;
+        if (setup.bluetooth)() != Some(true) || (setup.connected)() != Some(true) || (setup.mode)() != Some(TIMED) {
+            return;
+        }
+        // Noted first: a claim that isn't noted is never given back.
+        match std::fs::write(&setup.claim_marker, "") {
+            Ok(()) => _ = (setup.claim)(true),
+            Err(e) => log::warn!("read-along: couldn't note the Bluetooth claim: {e}"),
+        }
+    }
+
+    /// Gives back the claim `keep_connected` added, so the 20 minutes run
+    /// again. Only beside Kindle Settings' claim: giving up the only one turns
+    /// the radio off. Where it can't be given back the note stays, for a later
+    /// end of narration or the launcher.
+    fn give_back(&self) {
+        let setup = &self.setup;
+        if !setup.claim_marker.exists() {
+            return;
+        }
+        match (setup.mode)() {
+            // The radio is off, and the claim went with it.
+            Some(UNCLAIMED) => {}
+            // `TIMED` too: ours may still be on its way, and `btfd` takes the
+            // two in order.
+            Some(TIMED | BOTH) if (setup.settings_claim)() => {
+                if !(setup.claim)(false) {
+                    return;
+                }
+            }
+            _ => return,
+        }
+        if let Err(e) = std::fs::remove_file(&setup.claim_marker) {
+            log::warn!("read-along: couldn't remove the Bluetooth claim's note: {e}");
         }
     }
 
@@ -450,6 +524,10 @@ impl Adapter for Builtin {
         }
     }
 
+    fn narration_ended(&mut self) {
+        self.give_back();
+    }
+
     fn set_speed(&mut self, speed: f64) -> Result<()> {
         self.speed = speed;
         match &mut self.track {
@@ -465,6 +543,7 @@ impl Adapter for Builtin {
 
     fn close(&mut self) -> bool {
         let _ = self.stop();
+        self.give_back();
         true
     }
 }
