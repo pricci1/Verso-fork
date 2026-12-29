@@ -15,6 +15,13 @@ struct Process {
 
 impl Process {
     fn command(&mut self) -> String {
+        // One never sent fails the test rather than hanging it.
+        if self.commands.buffer().is_empty() {
+            let fd = self.commands.get_ref().as_raw_fd();
+            let mut wait = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+            // SAFETY: an array of one entry.
+            assert_eq!(unsafe { libc::poll(&mut wait, 1, 5000) }, 1, "no command was sent");
+        }
         let mut line = String::new();
         self.commands.read_line(&mut line).unwrap();
         line.trim_end().to_string()
@@ -92,19 +99,22 @@ fn a_report_from_before_a_command_does_not_undo_it() {
     assert_eq!(place(&player.status()), (State::Playing, Some(1.2)));
 
     player.seek(10.0).unwrap();
-    assert_eq!(process.command(), "1 seek 10");
+    assert_eq!((process.command(), process.command()), ("1 seek 10".into(), "2 play".into()));
     process.say(0, Phase::Playing, 1.3);
     assert_eq!(place(&player.status()), (State::Loading, Some(10.0)));
-    process.say(1, Phase::Playing, 10.1);
+    process.say(2, Phase::Playing, 10.1);
     assert_eq!(place(&player.status()), (State::Playing, Some(10.1)));
 
     player.set_paused(true).unwrap();
-    assert_eq!(process.command(), "2 pause");
-    process.say(1, Phase::Playing, 10.2);
+    assert_eq!(process.command(), "3 pause");
+    process.say(2, Phase::Playing, 10.2);
     assert_eq!(player.status().state, State::Paused);
+    // Paused, a seek only moves.
+    player.seek(20.0).unwrap();
+    assert_eq!(process.command(), "4 seek 20");
     player.set_speed(1.5).unwrap();
-    assert_eq!(process.command(), "3 speed 1.5");
-    process.say(3, Phase::Ended, 60.0);
+    assert_eq!(process.command(), "5 speed 1.5");
+    process.say(5, Phase::Ended, 60.0);
     assert_eq!(player.status().state, State::Ended);
 }
 
@@ -129,6 +139,18 @@ fn headphones_that_leave_pause_it_and_play_goes_back_over_what_was_lost() {
         assert_eq!(process.command(), "2 seek 15");
         assert_eq!(process.command(), "3 play");
         assert_eq!(player.status().interrupted, None);
+
+        // Lost again short of the spot, the spot stands.
+        process.say(3, Phase::Playing, 17.0);
+        assert_eq!(player.status().state, State::Playing);
+        lost.store(false, Ordering::SeqCst);
+        assert_eq!(place(&player.status()), (State::Paused, Some(20.0)));
+        assert_eq!(process.command(), "4 pause");
+        process.say(4, Phase::Paused, 17.1);
+        assert_eq!(place(&player.status()), (State::Paused, Some(20.0)));
+        lost.store(true, Ordering::SeqCst);
+        player.set_paused(false).unwrap();
+        assert_eq!(process.command(), "5 seek 15");
     }
 }
 
@@ -141,6 +163,28 @@ fn an_output_that_stalls_is_an_interruption_to_play_past() {
     assert_eq!(status.interrupted, Some(AUDIO_STOPPED));
     player.set_paused(false).unwrap();
     assert_eq!((process.command(), process.command()), ("1 seek 3".into(), "2 play".into()));
+
+    // Tries that get no further don't walk back.
+    process.say(2, Phase::Stalled, 3.0);
+    assert_eq!(place(&player.status()), (State::Paused, Some(8.0)));
+    player.set_paused(false).unwrap();
+    assert_eq!((process.command(), process.command()), ("3 seek 3".into(), "4 play".into()));
+    // One that gets past it moves it on.
+    process.say(4, Phase::Stalled, 12.0);
+    assert_eq!(place(&player.status()), (State::Paused, Some(12.0)));
+    player.set_paused(false).unwrap();
+    assert_eq!((process.command(), process.command()), ("5 seek 7".into(), "6 play".into()));
+}
+
+#[test]
+fn a_seek_over_a_stall_not_yet_read_still_plays() {
+    let (mut player, _device, mut process) = playing();
+    process.say(0, Phase::Stalled, 8.0);
+    player.seek(30.0).unwrap();
+    // The process only moves on a seek once its output has gone.
+    assert_eq!((process.command(), process.command()), ("1 seek 30".into(), "2 play".into()));
+    assert_eq!(place(&player.status()), (State::Loading, Some(30.0)));
+    assert_eq!(player.status().interrupted, None);
 }
 
 #[test]

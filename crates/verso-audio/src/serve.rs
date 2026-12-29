@@ -48,7 +48,7 @@ pub struct Limits {
     pub start: Duration,
     /// To take more audio, once playing.
     pub stall: Duration,
-    /// To leave, once it has all the audio.
+    /// To play out and leave, once it has all the audio.
     pub drain: Duration,
 }
 
@@ -205,7 +205,9 @@ impl Output {
             Ok(Some(status)) => Err(format!("the audio output ended early ({status})")),
             Err(e) => Err(format!("lost the audio output: {e}")),
             Ok(None) => match (self.closed, self.playing) {
-                (Some(closed), _) => Ok(closed.elapsed() > limits.drain),
+                // `mixersink` signals the end of its stream, so a helper that
+                // stays can't be taken to have played it.
+                (Some(closed), _) if closed.elapsed() > limits.drain => Err("the audio output didn't finish".into()),
                 (None, None) if self.started.elapsed() > limits.start => Err("the audio output didn't start".into()),
                 (None, Some(_)) if self.progressed.elapsed() > limits.stall => {
                     Err("the audio output stopped taking audio".into())
@@ -285,10 +287,11 @@ impl Player<'_> {
         }
     }
 
-    /// Ends the output and keeps the place.
+    /// Ends the output and keeps the place. One nothing was heard from leaves
+    /// nothing to play again.
     fn halt(&mut self, phase: Phase) {
-        if self.output.is_some() {
-            (self.place, self.rewind) = (self.place(), true);
+        if let Some(output) = &self.output {
+            (self.place, self.rewind) = (self.place(), output.heard > 0.0);
             self.output = None;
         }
         self.idle = phase;
@@ -329,7 +332,11 @@ impl Player<'_> {
                 (self.idle, self.place, self.rewind) = (Phase::Ended, self.stream.duration(), false);
             }
             Err(why) => {
-                self.halt(Phase::Stalled);
+                // It may have said it was playing and left at once.
+                output.listen();
+                // Output that never played wasn't lost: there is none.
+                let phase = if output.playing.is_some() { Phase::Stalled } else { Phase::NoOutput };
+                self.halt(phase);
                 self.detail = why;
             }
         }

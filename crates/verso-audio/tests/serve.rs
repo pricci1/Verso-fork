@@ -147,6 +147,23 @@ fn pause_ends_the_output_and_play_starts_a_little_before_it() {
 }
 
 #[test]
+fn pausing_before_anything_is_heard_does_not_move_the_place() {
+    let mut run = run("mute", "aac.m4a", 2.0, 1.0, false, limits());
+    for _ in 0..3 {
+        run.send(Command::Pause);
+        assert_eq!(run.until(Phase::Paused).position, 2.0);
+        run.send(Command::Play);
+    }
+}
+
+#[test]
+fn a_helper_that_never_finishes_has_not_reached_the_end() {
+    let limits = Limits { drain: Duration::from_millis(500), ..limits() };
+    let report = run("lingers", "aac.m4a", 2.0, 1.0, false, limits).until(Phase::Stalled);
+    assert!(report.detail.contains("didn't finish"), "{report:?}");
+}
+
+#[test]
 fn a_seek_starts_the_output_at_the_new_place() {
     let mut run = run("holds", "aac.m4a", 0.0, 1.0, false, limits());
     run.until(Phase::Playing);
@@ -177,12 +194,14 @@ fn a_helper_that_stops_taking_audio_holds_the_place_and_is_given_up() {
 
 #[test]
 fn an_output_that_fails_is_told() {
-    let mut died = run("dies", "aac.m4a", 1.0, 1.0, false, limits());
-    let report = died.until(Phase::Stalled);
-    assert!(report.detail.contains("ended early") && report.position == 1.0, "{report:?}");
+    // Before it played, there is no output; after, the output was lost.
+    for (helper, phase) in [("dies", Phase::NoOutput), ("breaks", Phase::Stalled)] {
+        let report = run(helper, "aac.m4a", 1.0, 1.0, false, limits()).until(phase);
+        assert!(report.detail.contains("ended early") && report.position == 1.0, "{report:?}");
+    }
 
     let limits = Limits { start: Duration::from_millis(300), ..limits() };
-    let report = run("mute", "aac.m4a", 0.0, 1.0, false, limits).until(Phase::Stalled);
+    let report = run("mute", "aac.m4a", 0.0, 1.0, false, limits).until(Phase::NoOutput);
     assert!(report.detail.contains("didn't start"), "{report:?}");
 
     // The program is gone by the time it is wanted.

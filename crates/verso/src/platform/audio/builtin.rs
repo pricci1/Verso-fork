@@ -172,7 +172,7 @@ struct Track {
     checked: Instant,
     /// Why output stopped: held paused until resumed.
     interrupted: Option<Notice>,
-    /// Where output was last lost.
+    /// Where output was last lost; only a seek forgets it.
     lost: Option<f64>,
     failure: Option<Notice>,
 }
@@ -220,14 +220,24 @@ impl Track {
             // From before a command, so out of date.
             _ if report.seq < self.seq => {}
             phase => {
-                if phase == Phase::Stalled && self.interrupted.is_none() {
-                    log::warn!("read-along: {}", report.detail);
-                    self.interrupted = Some(AUDIO_STOPPED);
-                    self.lost = Some(report.position);
-                }
                 self.report = report;
+                if phase == Phase::Stalled && self.interrupted.is_none() {
+                    log::warn!("read-along: {}", self.report.detail);
+                    self.interrupted = Some(AUDIO_STOPPED);
+                    self.lose(self.report.position);
+                } else if let (Some(_), Some(at)) = (&self.interrupted, self.lost) {
+                    // The spot stands until Play or a seek.
+                    self.report.position = at;
+                }
             }
         }
+    }
+
+    /// Notes output lost at `position`. A try that got no further than the last
+    /// leaves the spot as it was, so that Play can't walk back from it.
+    fn lose(&mut self, position: f64) {
+        let at = self.lost.map_or(position, |lost| lost.max(position));
+        (self.lost, self.report.position) = (Some(at), at);
     }
 
     /// Ends the process, waiting a little for it to stop its helper.
@@ -321,14 +331,9 @@ impl Builtin {
             if let Err(e) = track.send(Command::Pause) {
                 log::warn!("read-along: {e:#}");
             }
-            (track.interrupted, track.lost) = (Some(why), Some(track.report.position));
-            track.report.phase = Phase::Paused;
+            (track.interrupted, track.report.phase) = (Some(why), Phase::Paused);
+            track.lose(track.report.position);
         }
-    }
-
-    fn command(&mut self, command: Command) -> Result<()> {
-        let Some(track) = &mut self.track else { anyhow::bail!("no track is open") };
-        track.send(command)
     }
 }
 
@@ -359,7 +364,7 @@ impl Adapter for Builtin {
             (self.setup.focus)();
             track.interrupted = None;
             // Some of what was lost is heard again.
-            if let Some(at) = track.lost.take() {
+            if let Some(at) = track.lost {
                 let to = (at - REPLAY).max(0.0);
                 track.send(Command::Seek(to))?;
                 track.report.position = to;
@@ -371,12 +376,14 @@ impl Adapter for Builtin {
     }
 
     fn seek(&mut self, position: f64) -> Result<()> {
-        self.command(Command::Seek(position))?;
-        if let Some(track) = &mut self.track {
-            (track.report.position, track.lost) = (position, None);
-            if track.report.phase == Phase::Playing {
-                (track.report.phase, track.spoke) = (Phase::Loading, Instant::now());
-            }
+        let Some(track) = &mut self.track else { anyhow::bail!("no track is open") };
+        track.send(Command::Seek(position))?;
+        (track.report.position, track.lost) = (position, None);
+        if matches!(track.report.phase, Phase::Loading | Phase::Playing) {
+            // The process may have stalled or ended without that having been
+            // read yet, and then it only moves.
+            track.send(Command::Play)?;
+            (track.report.phase, track.spoke) = (Phase::Loading, Instant::now());
         }
         Ok(())
     }
