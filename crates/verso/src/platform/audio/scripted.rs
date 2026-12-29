@@ -134,13 +134,8 @@ impl Adapter for Scripted {
         Ok(())
     }
 
-    fn supports_speed(&self) -> bool {
-        true
-    }
-
-    fn close(&mut self) -> bool {
+    fn close(&mut self) {
         self.track = None;
-        true
     }
 }
 

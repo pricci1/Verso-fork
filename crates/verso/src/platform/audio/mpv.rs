@@ -431,14 +431,9 @@ impl Adapter for Mpv {
         Ok(())
     }
 
-    fn supports_speed(&self) -> bool {
-        true
-    }
-
-    fn close(&mut self) -> bool {
+    fn close(&mut self) {
         self.process = None;
         self.protocol = Protocol::default();
-        true
     }
 }
 

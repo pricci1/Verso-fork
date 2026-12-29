@@ -1,10 +1,7 @@
-//! The Kindle's player without KinAMP: a second copy of Verso, started with
+//! The Kindle's player: a second copy of Verso, started with
 //! `--narrate`, decodes the track and feeds our output helper
 //! (`verso_audio::serve`), and this talks to it (`verso_audio::protocol`). A
 //! file that crashes the decoder ends that process alone.
-//!
-//! On trial: a `builtin-audio` file in Verso's folder chooses it, and KinAMP is
-//! still the player otherwise.
 //!
 //! A track has its own process, so letting it go is ending it. What is known
 //! only here is the device: the helper can't tell headphones that left from
@@ -103,12 +100,6 @@ impl Setup {
             silent: Duration::from_secs(30),
         }
     }
-}
-
-/// Whether this Kindle has been told to try it.
-#[cfg(not(feature = "desktop"))]
-pub fn chosen() -> bool {
-    crate::platform::storage::paths().app().join("builtin-audio").exists()
 }
 
 #[cfg(feature = "kindle")]
@@ -537,14 +528,9 @@ impl Adapter for Builtin {
         }
     }
 
-    fn supports_speed(&self) -> bool {
-        true
-    }
-
-    fn close(&mut self) -> bool {
+    fn close(&mut self) {
         let _ = self.stop();
         self.give_back();
-        true
     }
 }
 

@@ -740,7 +740,6 @@ pub enum ScriptStep {
 fn use_sim_audio(otherwise: audio::Sim) {
     audio::use_sim(match std::env::var("VERSO_SIM_AUDIO").as_deref() {
         Ok("mpv") => audio::Sim::Mpv,
-        Ok("kinamp") => audio::Sim::Kinamp,
         Ok("builtin") => audio::Sim::Builtin,
         _ => otherwise,
     });
@@ -750,7 +749,6 @@ fn use_sim_audio(otherwise: audio::Sim) {
 /// "screen" to `path` as a PNG after every update, and then quits.
 /// `device`: the simulator preset from `--device`. It plays no sound:
 /// narration runs on a scripted clock, or with `VERSO_SIM_AUDIO` on `mpv` or
-/// `kinamp` (which `KINAMP_DIR` and `KINAMP_RUNTIME_DIR` point at) or
 /// `builtin` (whose helper `VERSO_AUDIOOUT` names).
 pub fn open_headless(
     path: &std::path::Path,

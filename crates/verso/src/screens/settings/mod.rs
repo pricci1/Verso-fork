@@ -542,7 +542,7 @@ impl PageId {
             Self::Pages => page!(reading::PagesPage::new(store)),
             Self::TapZones => page!(reading::TapZonesPage::new(screen, store)),
             Self::Highlights => page!(reading::HighlightsPage::new(store)),
-            Self::ReadAlong => page!(reading::ReadAlongPage::new(store).opened(env.waker.clone())),
+            Self::ReadAlong => page!(reading::ReadAlongPage::new(store)),
             Self::TextFiles => page!(text_files::TextFilesPage::new(t, screen, store)),
             Self::Interface => page!(interface::InterfacePage::new(env.clone())),
             Self::InterfaceFont => Box::new(interface::InterfaceFontScreen::new(t, screen, env.clone())),

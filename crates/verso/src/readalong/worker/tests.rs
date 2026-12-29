@@ -63,7 +63,7 @@ fn plays_the_fixture_across_its_two_files_and_leaves_none_behind() {
     };
     assert_eq!(session.update().status.book.chapter_count, 2);
     // Before any start, for the bar's speed controls.
-    wait(&session, "the player's speed support", |u| u.status.speed == Some(1.0));
+    wait(&session, "the speed", |u| u.status.speed == Some(1.0));
 
     session.send(Request::Start(0));
     // The second passage starts 0.6 s into the first file.

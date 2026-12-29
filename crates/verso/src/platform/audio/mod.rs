@@ -1,8 +1,8 @@
 //! The audio player behind Read along; `readalong::worker` is its only caller.
-//! `open` picks the player: KinAMP on the Kindle (or `builtin`, on trial), mpv
-//! in the simulator's window, and a silent scripted one headless, so captures
-//! and tests are repeatable. `VERSO_SIM_AUDIO=kinamp` or `builtin` runs one of
-//! the Kindle's in the simulator.
+//! `open` picks the player: Verso's own (`builtin`) on the Kindle, mpv in the
+//! simulator's window, and a silent scripted one headless, so captures and
+//! tests are repeatable. `VERSO_SIM_AUDIO=builtin` runs the Kindle's in the
+//! simulator.
 
 use anyhow::Result;
 use std::path::Path;
@@ -10,7 +10,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 pub mod builtin;
-pub mod kinamp;
 #[cfg(feature = "desktop")]
 mod mpv;
 #[cfg(any(feature = "desktop", test))]
@@ -22,7 +21,6 @@ pub mod scripted;
 pub enum Sim {
     Mpv,
     Script,
-    Kinamp,
     Builtin,
 }
 
@@ -113,61 +111,16 @@ pub trait Adapter {
     /// Lets the track go; `status` reports `Idle` once the file is free.
     fn stop(&mut self) -> Result<()>;
     fn status(&mut self) -> Status;
-    /// Where narration of the open track ends, in its seconds. A player that
-    /// can't tell the end of a track from lost output goes by it.
-    fn narrated_until(&mut self, _end: f64) {}
     /// Narration is over with the session still open: stopped, finished or
     /// failed. Not said for a pause or between two files; `close` implies it.
     fn narration_ended(&mut self) {}
     fn set_speed(&mut self, speed: f64) -> Result<()>;
-    fn supports_speed(&self) -> bool;
-    /// Ends the session, waiting a bounded time for the player to go. False if
-    /// it may still hold the file.
-    fn close(&mut self) -> bool;
+    /// Ends the session, waiting a bounded time for the player to go.
+    fn close(&mut self);
 }
 
-/// What plays narration here.
-pub enum Found {
-    KinAmp {
-        dir: std::path::PathBuf,
-        speed: bool,
-    },
-    /// No KinAMP is installed.
-    Missing,
-    /// The simulator's.
-    #[cfg(feature = "desktop")]
-    Simulator {
-        name: &'static str,
-    },
-}
-
-/// Looks for the player, for Settings. Reads files, so off the UI thread.
-pub fn found() -> Found {
-    #[cfg(feature = "desktop")]
-    match SIM.load(Ordering::Relaxed) {
-        x if x == Sim::Mpv as u8 => return Found::Simulator { name: "mpv" },
-        x if x == Sim::Script as u8 => return Found::Simulator { name: "the silent scripted player" },
-        x if x == Sim::Builtin as u8 => return Found::Simulator { name: "Verso's own" },
-        _ => {}
-    }
-    let setup = kinamp::Setup::device();
-    match kinamp::Install::find(&setup.dirs, &setup.root) {
-        Some(install) => Found::KinAmp { speed: install.speed(), dir: install.dir },
-        None => Found::Missing,
-    }
-}
-
-/// Verso is leaving: a KinAMP it started and that is idle quits.
-pub fn on_exit() {
-    #[cfg(feature = "desktop")]
-    if SIM.load(Ordering::Relaxed) != Sim::Kinamp as u8 {
-        return;
-    }
-    kinamp::quit_idle(&kinamp::Setup::device().runtime);
-}
-
-/// Whether this device can play Read along: KinAMP is a Kindle program, so a
-/// Kobo or Tolino offers none of it.
+/// Whether this device can play Read along: the player goes through Kindle
+/// firmware, so a Kobo or Tolino offers none of it.
 pub fn supported() -> bool {
     crate::platform::device_name() == "Kindle"
 }
@@ -177,14 +130,9 @@ pub fn open() -> Box<dyn Adapter> {
     #[cfg(feature = "desktop")]
     return match SIM.load(Ordering::Relaxed) {
         x if x == Sim::Script as u8 => Box::new(scripted::Scripted::new(scripted::clock())),
-        x if x == Sim::Kinamp as u8 => Box::new(kinamp::Kinamp::new(kinamp::Setup::device())),
         x if x == Sim::Builtin as u8 => Box::new(builtin::Builtin::new(builtin::Setup::device())),
         _ => Box::new(mpv::Mpv::new("mpv", &[])),
     };
     #[cfg(not(feature = "desktop"))]
-    if builtin::chosen() {
-        Box::new(builtin::Builtin::new(builtin::Setup::device()))
-    } else {
-        Box::new(kinamp::Kinamp::new(kinamp::Setup::device()))
-    }
+    Box::new(builtin::Builtin::new(builtin::Setup::device()))
 }

@@ -150,7 +150,7 @@ enum LastRow {
 }
 
 fn last_row(view: &View, state: BarState) -> LastRow {
-    // Without speed support its controls aren't there.
+    // Until the session tells the speed, its controls aren't there.
     if state.speed && view.status.speed.is_some() {
         LastRow::Speed
     } else if matches!(view.status.state, State::Idle | State::Ended) {

@@ -740,6 +740,41 @@ read. Verso can leave them out.
   there. From there, you turn through that section and then return to the pages
   that count.
 
+### Read along
+
+Verso plays the narration built into an EPUB 3 book (its **Media Overlays**) and
+marks the passage being read. It needs a Kindle on firmware **5.16.3** or later
+and Bluetooth headphones or a speaker, paired and connected in Amazon's
+Settings. There is nothing else to install. It has been tried on a Paperwhite 6
+(2024) with firmware 5.19.3.0.1. Kobo and Tolino don't have it.
+
+In a narrated book, the Reader Menu's top bar has a headphones button, which
+opens the narration bar:
+
+- **Play** starts from the page you're on, and pauses and resumes. To start at a
+  particular place, long-press a word or passage and tap **Read from here**.
+- The buttons beside it skip 15 seconds back or forward, and **Stop** ends
+  narration.
+- Tap the speed to change it, from 0.5× to 3× without changing the pitch. Each
+  book keeps its speed.
+- **Turn pages with narration** follows the voice. Turning a page yourself
+  switches it off; switch it on to go back to the passage being read.
+- `×` hides the bar while narration goes on.
+
+Narration ends when the Kindle sleeps, when you close the book and when you
+leave Verso. Verso remembers where you were listening, and **Resume** continues
+from there. **Stop** and **Start over** forget that place.
+
+If the headphones disconnect or Bluetooth goes off, narration pauses; connect
+them again and press Play. Amazon's Kindle disconnects headphones 20 minutes
+after they connect. Read along holds that off and lets the timer run again when
+narration ends. If Bluetooth wasn't turned on in Amazon's Settings, the
+disconnect may stay off until Bluetooth is turned off.
+
+The audio can be MP3, or AAC-LC or Opus in an MP4 file. WAV, FLAC and Ogg audio
+don't play. HE-AAC plays, but sounds duller than it should. Choose how the
+passage is marked in **Settings → Reading → Read along**.
+
 ---
 
 ## 4. Typography and page layout

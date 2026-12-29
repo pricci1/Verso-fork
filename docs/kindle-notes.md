@@ -168,7 +168,11 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
   **(measured, PW2 5.12.2.2 emulator)** upstart 0.6.6 has `start -n`/`stop -n`;
   5.12 lacks `statusbar`, `minerva*`, `progressivedownloads`,
   `whisperstore`, `acedropboxd`, `battstressd` and `perfd`, so firmware
-  differs and each job is checked.
+  differs and each job is checked. On a Paperwhite 6 (2024) with 5.19.3.0.1,
+  `minerva_service` is left running **(measured)**: stopping it leaves the
+  daemon holding `/var/run/minerva.pid`, so starting it again wedges upstart in
+  `start/stopping`, and `acsbtfd`'s metrics call during `BTenable 0:1` then
+  hangs until `SIGALRM` kills it 90 s later, dropping the headphones.
 - **Restore order** (ignores signals): put back the framebuffer grayscale flag
   and rotation a crashed Verso left (`/tmp/verso-fb-grayscale`,
   `/tmp/verso-fb-rotate`), `SIGCONT` `JunoStatusBarDriver` and

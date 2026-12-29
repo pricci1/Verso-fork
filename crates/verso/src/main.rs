@@ -918,7 +918,6 @@ fn run() -> Result<i32> {
     drop(app);
     // Their narration stopped with them: its files go before the process does.
     readalong::worker::join_all();
-    platform::audio::on_exit();
     // Quitting queued the open book's page; let the sync thread save it.
     // A request already waiting on the network isn't waited for.
     if let Some(sync) = store.sync_started()

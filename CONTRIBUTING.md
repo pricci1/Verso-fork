@@ -124,7 +124,7 @@ Copy any test EPUBs into the gitignored `testbooks/` folder (or pass
   `VERSO_SIM_AUDIO=mpv` (headless narration plays on mpv, not a scripted clock).
 - **Read along:** the simulator plays narration with `mpv`, which must be on
   `PATH`. `cargo test -p verso mpv -- --ignored` checks the player against it.
-  `VERSO_SIM_AUDIO=builtin` runs Verso's own player instead, with the helper
+  `VERSO_SIM_AUDIO=builtin` runs the Kindle's player instead, with the helper
   `VERSO_AUDIOOUT` names; `AUDIOOUT_SINK` replaces its Kindle-only sink.
 
 ### Testing on a Kindle

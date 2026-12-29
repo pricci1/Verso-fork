@@ -110,7 +110,7 @@ impl Session {
         threads.retain(|t| !t.is_finished());
         threads.push(thread);
         log::info!("read-along: playback thread started");
-        // Request 1 is the player's answer about speed, which `run` gives
+        // Request 1 is the first update, with the speed, which `run` gives
         // unasked: the session is pending until then.
         let (sent, latest) = (Cell::new(1), RefCell::new(idle));
         Ok(Self { requests, updates, sent, latest, current, wait: RELEASE_WAIT })
@@ -216,8 +216,7 @@ fn run(
     let mut failed: Option<Status> = None;
     let mut crossings: (usize, Vec<f64>) = (usize::MAX, Vec::new());
     let mut watch = false;
-    let mut supports_speed = player().supports_speed();
-    let mut sent = Update { done: 1, ..idle(&overlays, supports_speed.then_some(speed)) };
+    let mut sent = Update { done: 1, ..idle(&overlays, Some(speed)) };
     current.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&sent);
     if updates.send(sent.clone()).is_err() {
         return;
@@ -274,8 +273,6 @@ fn run(
                 Request::Stop => coordinator.iter_mut().for_each(Coordinator::stop),
                 Request::Release => {
                     if let Some(c) = coordinator.take() {
-                        // What the last track showed stands until the next.
-                        supports_speed = c.status().speed.is_some();
                         failed = Some(c.status()).filter(|s| s.state == State::Error);
                         files = Some(c.close());
                     }
@@ -292,7 +289,7 @@ fn run(
             .as_ref()
             .map(Coordinator::status)
             .or_else(|| failed.clone())
-            .unwrap_or_else(|| idle(&overlays, supports_speed.then_some(speed)).status);
+            .unwrap_or_else(|| idle(&overlays, Some(speed)).status);
         let crossed = status
             .clip
             .filter(|&clip| overlays.timeline.passage(clip) == crossings.0)

@@ -867,8 +867,8 @@ fn a_failed_start_explains_itself_over_the_bar() {
         book.status.errors += 1;
         book.play(state, None, 0);
     };
-    fail(&mut book, State::Idle, Notice::new("readalong-error-busy"));
-    assert_eq!(message(&book), "KinAMP is playing other audio. Stop it, then press Play again.");
+    fail(&mut book, State::Idle, Notice::new("readalong-error-player-stopped"));
+    assert_eq!(message(&book), "Read along stopped unexpectedly. Press Play to try again.");
     assert!(book.r.narration.book.bar.is_some(), "Start is still there");
     draw_reader(&mut book.r, &book.theme);
     let Overlay::Narration(prompt) = &book.r.overlay else { panic!("no prompt") };

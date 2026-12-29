@@ -768,7 +768,7 @@ impl Reader {
         self.close_search_bar();
         self.overlay = Overlay::None;
         self.narration.book.bar.get_or_insert_default().folded = false;
-        // Started with the bar, which shows what its player can do.
+        // Started with the bar, which shows its speed.
         self.session();
         self.update_narration(cx);
         cx.redraw();

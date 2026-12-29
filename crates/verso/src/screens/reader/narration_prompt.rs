@@ -79,7 +79,7 @@ pub(super) fn fit_samples(
     text: &mut crate::gfx::TextRenderer,
     l10n: L10n,
 ) -> Vec<crate::ui::fit::Parts> {
-    let longest = ["readalong-error-no-audio", "readalong-error-not-installed", "readalong-error-no-bluetooth"];
+    let longest = ["readalong-error-no-bluetooth", "readalong-error-player-stopped", "readalong-error-no-space"];
     longest
         .map(|id| {
             let p = NarrationPrompt::new(t, screen, &l10n.t(id), true, l10n);

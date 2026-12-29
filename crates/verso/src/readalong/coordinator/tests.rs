@@ -20,10 +20,6 @@ struct Deck {
     files: Vec<String>,
     fail_extract: Option<bool>,
     fail_remove: bool,
-    /// `close` can't confirm the file is free.
-    holds_on_close: bool,
-    /// What `narrated_until` last said.
-    narrated: Option<f64>,
     /// How often `narration_ended` was said.
     ended: usize,
 }
@@ -88,9 +84,6 @@ impl Adapter for Fake {
     fn status(&mut self) -> PlayerStatus {
         self.0.borrow().status.clone()
     }
-    fn narrated_until(&mut self, end: f64) {
-        self.0.borrow_mut().narrated = Some(end);
-    }
     fn narration_ended(&mut self) {
         self.0.borrow_mut().ended += 1;
     }
@@ -98,13 +91,8 @@ impl Adapter for Fake {
         self.0.borrow_mut().log.push(format!("speed {speed}"));
         Ok(())
     }
-    fn supports_speed(&self) -> bool {
-        true
-    }
-    fn close(&mut self) -> bool {
-        let mut deck = self.0.borrow_mut();
-        deck.log.push("close".into());
-        !deck.holds_on_close
+    fn close(&mut self) {
+        self.0.borrow_mut().log.push("close".into());
     }
 }
 
@@ -167,7 +155,6 @@ fn opens_only_on_start_with_the_clips_position_and_waits_for_the_player() {
     c.start(0).unwrap();
     assert_eq!(fake.take_log(), ["open a 0.5"]);
     // The last narration in that file, however the clips before it lie.
-    assert_eq!(fake.0.borrow().narrated, Some(4.0));
     c.poll();
     assert_eq!((c.status().state, c.status().clip), (State::Loading, None));
     assert!(c.start(1).is_err(), "no jump while loading");
@@ -323,12 +310,11 @@ fn stop_releases_the_file_and_close_removes_everything() {
     assert_eq!(fake.take_log(), ["close"]);
     assert!(fake.files().is_empty());
 
-    // A player that may still hold the file keeps it.
+    // While playing, the player is stopped first.
     let (c, fake) = playing();
-    fake.0.borrow_mut().holds_on_close = true;
     let _files = c.close();
     assert_eq!(fake.take_log(), ["stop", "close"]);
-    assert_eq!(fake.files(), ["a"]);
+    assert!(fake.files().is_empty());
 }
 
 #[test]

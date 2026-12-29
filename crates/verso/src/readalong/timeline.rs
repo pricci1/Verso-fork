@@ -85,11 +85,6 @@ impl Timeline {
         self.clips.is_empty()
     }
 
-    /// Where the last narration in an audio resource ends.
-    pub fn narrated_end(&self, path: &str) -> Option<f64> {
-        self.by_path.get(path).map(|&i| self.resources[i].end)
-    }
-
     pub fn lookup(&self, path: &str, position: f64) -> Option<&Clip> {
         Some(&self.clips[self.index_at(path, position)?])
     }

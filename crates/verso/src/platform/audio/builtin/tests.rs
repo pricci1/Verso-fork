@@ -239,7 +239,7 @@ fn the_claim_is_given_back_at_the_end_only_where_bluetooth_stays_on() {
         // Closing tries what is left, once it can be done.
         device.mode.store(BOTH, Ordering::SeqCst);
         device.settings.store(true, Ordering::SeqCst);
-        assert!(player.close());
+        player.close();
         let expected: &[bool] = if given || still { &[true, false] } else { &[true] };
         assert_eq!(claims(), expected, "mode {mode}, Settings {settings}");
     }
@@ -251,7 +251,7 @@ fn a_claim_that_is_not_ours_is_left_alone() {
     device.mode.store(BOTH, Ordering::SeqCst);
     player.open(Path::new("book.m4a"), 0.0, false, 1.0).unwrap();
     player.narration_ended();
-    assert!(player.close());
+    player.close();
     assert!(device.claims.lock().unwrap().is_empty());
 }
 
@@ -327,7 +327,7 @@ fn stopping_ends_a_process_that_will_not_leave() {
     });
     player.open(Path::new("book.m4a"), 0.0, false, 1.0).unwrap();
     let began = Instant::now();
-    assert!(player.close());
+    player.close();
     assert!(began.elapsed() < Duration::from_secs(10));
     let pid = *pid.lock().unwrap();
     // SAFETY: signal 0 only asks whether the process is there.

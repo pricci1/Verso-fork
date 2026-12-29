@@ -3,15 +3,13 @@
 //! buttons) and KOReader's progress; plus the Page numbers, Tap zones,
 //! Highlights and Read along pages.
 use std::borrow::Cow;
-use std::sync::mpsc;
 
 use crate::annotations::{Color, Style};
 use crate::geom::Rect;
 use crate::gfx::{HAlign, TextRenderer};
 use crate::i18n::L10n;
 use crate::page_layout::PageNumbers;
-use crate::platform::Waker;
-use crate::platform::audio::{self, Found};
+use crate::platform::audio;
 use crate::screens::format::{color_name, style_name};
 use crate::screens::{Action, EventCx};
 use crate::store::{NarrationMark, Settings, Store, TapZones};
@@ -490,48 +488,14 @@ pub(super) fn read_along_summary(s: &Settings, l10n: L10n) -> String {
     narration_mark_names(l10n)[narration_mark_index(s.narration_mark)].to_string()
 }
 
-/// Settings → Reading → Read along: the mark, and the player that was found.
+/// Settings → Reading → Read along: the mark.
 pub(super) struct ReadAlongPage {
     store: Store,
-    /// The look for the player under way, and what it found.
-    check: Option<mpsc::Receiver<Found>>,
-    found: Option<Found>,
 }
 
 impl ReadAlongPage {
-    /// Without looking for the player, for search.
     pub(super) fn new(store: Store) -> Self {
-        Self { store, check: None, found: None }
-    }
-
-    /// Looks for the player off the UI thread.
-    pub(super) fn opened(mut self, waker: Waker) -> Self {
-        let (found, check) = mpsc::channel();
-        let look = move || {
-            if found.send(audio::found()).is_ok() {
-                waker.wake();
-            }
-        };
-        match std::thread::Builder::new().name("verso-player-check".into()).spawn(look) {
-            Ok(_) => self.check = Some(check),
-            Err(e) => log::warn!("couldn't look for the player: {e}"),
-        }
-        self
-    }
-
-    fn player(&self) -> String {
-        let l10n = self.store.l10n();
-        let found = match &self.found {
-            None => l10n.t("readalong-player-looking").into_owned(),
-            Some(Found::Missing) => l10n.t("readalong-player-missing").into_owned(),
-            Some(Found::KinAmp { dir, speed }) => {
-                let id = if *speed { "readalong-player-kinamp" } else { "readalong-player-kinamp-no-speed" };
-                l10n.fmt(id, &[("path", dir.display().to_string().into())])
-            }
-            #[cfg(feature = "desktop")]
-            Some(Found::Simulator { name }) => l10n.fmt("readalong-player-simulator", &[("name", (*name).into())]),
-        };
-        format!("{found} {}", l10n.t("readalong-player-note"))
+        Self { store }
     }
 }
 
@@ -543,18 +507,15 @@ impl Page for ReadAlongPage {
     fn sections(&self) -> Vec<Section> {
         let l10n = self.store.l10n();
         let mark = self.store.settings().narration_mark;
-        vec![
-            Section::new(vec![
-                Row::choice(
-                    "narration_mark",
-                    l10n.t("readalong-mark"),
-                    narration_mark_names(l10n),
-                    Some(narration_mark_index(mark)),
-                )
-                .keywords(l10n.keywords("readalong-kw-mark")),
-            ]),
-            Section::new(vec![Row::text("player", self.player())]),
-        ]
+        vec![Section::new(vec![
+            Row::choice(
+                "narration_mark",
+                l10n.t("readalong-mark"),
+                narration_mark_names(l10n),
+                Some(narration_mark_index(mark)),
+            )
+            .keywords(l10n.keywords("readalong-kw-mark")),
+        ])]
     }
 
     fn on_row(&mut self, id: RowId, event: RowEvent, cx: &mut EventCx) -> Action {
@@ -562,17 +523,6 @@ impl Page for ReadAlongPage {
             save(&self.store, cx, "settings-what-narration-mark", |s| s.narration_mark = NarrationMark::ALL[i]);
         }
         Action::None
-    }
-
-    fn on_background(&mut self, cx: &mut EventCx) {
-        if let Some(found) = self.check.as_ref().and_then(|check| check.try_recv().ok()) {
-            (self.found, self.check) = (Some(found), None);
-            cx.redraw();
-        }
-    }
-
-    fn busy(&self) -> bool {
-        self.check.is_some()
     }
 }
 

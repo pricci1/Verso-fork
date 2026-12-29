@@ -121,7 +121,7 @@ impl Coordinator {
             position: self.position,
             duration: self.duration,
             book: timeline.book_progress(path, position),
-            speed: self.player.supports_speed().then_some(self.speed),
+            speed: Some(self.speed),
             error: self.error.clone(),
             errors: self.errors,
         }
@@ -285,15 +285,13 @@ impl Coordinator {
         }
     }
 
-    /// Stops the player and removes the extracted files. A player that may
-    /// still hold them keeps them until Verso next starts.
+    /// Stops the player and removes the extracted files.
     pub fn close(mut self) -> Box<dyn Files> {
         if !matches!(self.state, State::Loading | State::Stopping) {
             let _ = self.player.stop();
         }
-        if self.player.close() {
-            self.files.cleanup();
-        }
+        self.player.close();
+        self.files.cleanup();
         self.files
     }
 
@@ -319,11 +317,9 @@ impl Coordinator {
             Ok(file) => file,
             Err(failure) => return self.fail(failure.message, failure.recoverable),
         };
-        let end = self.overlays.timeline.narrated_end(&audio_path);
         self.resource = Some(Resource { audio_path, file: file.clone() });
-        match self.player.open(&file, start, false, self.speed) {
-            Ok(()) => end.into_iter().for_each(|end| self.player.narrated_until(end)),
-            Err(e) => self.fail(Notice::other(e), false),
+        if let Err(e) = self.player.open(&file, start, false, self.speed) {
+            self.fail(Notice::other(e), false);
         }
     }
 
