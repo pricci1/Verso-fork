@@ -24,6 +24,14 @@ pub fn bring_back(asked: &dyn Fn()) -> Result<()> {
     imp::bring_back(asked)
 }
 
+/// Stops `btfd` disconnecting headphones 20 minutes after they connected, by
+/// asking for a radio that is on to be on. Does nothing if it is off or on its
+/// way off, as asking would turn it on.
+#[cfg(feature = "kindle")]
+pub fn keep_connected() -> Result<()> {
+    imp::keep_connected()
+}
+
 /// Turns Bluetooth on or off and waits until the device reports it, which
 /// can take tens of seconds.
 pub fn set_enabled(on: bool) -> Result<()> {
@@ -83,6 +91,14 @@ mod imp {
         switch(true, asked)
     }
 
+    pub fn keep_connected() -> Result<()> {
+        if staying_on() {
+            log::info!("bluetooth: asking it to keep the headphones");
+            send(true)?;
+        }
+        Ok(())
+    }
+
     pub fn set_enabled(on: bool) -> Result<()> {
         TURNING_OFF.store(!on, Ordering::Relaxed);
         let result = switch(on, &|| {});
@@ -92,16 +108,21 @@ mod imp {
 
     /// `asked`: called once `btfd` took the switch, before it's done.
     fn switch(on: bool, asked: &dyn Fn()) -> Result<()> {
-        let value = if on { "1:1" } else { "0:1" };
-        let output =
-            Command::new("lipc-set-prop").args([SERVICE, "BTenable", value]).output().context("switching Bluetooth")?;
-        ensure!(output.status.success(), "couldn't set {SERVICE} BTenable");
+        send(on)?;
         asked();
         let start = Instant::now();
         while enabled() != Some(on) {
             ensure!(start.elapsed() < SETTLE_TIMEOUT, "Bluetooth didn't switch within {SETTLE_TIMEOUT:?}");
             std::thread::sleep(settle_poll(start.elapsed()));
         }
+        Ok(())
+    }
+
+    fn send(on: bool) -> Result<()> {
+        let value = if on { "1:1" } else { "0:1" };
+        let output =
+            Command::new("lipc-set-prop").args([SERVICE, "BTenable", value]).output().context("switching Bluetooth")?;
+        ensure!(output.status.success(), "couldn't set {SERVICE} BTenable");
         Ok(())
     }
 }

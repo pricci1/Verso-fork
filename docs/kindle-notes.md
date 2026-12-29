@@ -294,7 +294,13 @@ stops its background upstart jobs, but leaves `cvm` and `KPPMainApp` running:
   plays 16-bit PCM over Bluetooth. It takes about 0.9 s of audio ahead of what
   is heard, on top of the pipe and queue before it, and reports the end that
   early. `com.lab126.audiomgrd`
-  `audioOutputConnected` reads 1 with headphones **(measured, PW6)**.
+  `audioOutputConnected` reads 1 with headphones and 0 without, when
+  `mixersink` goes on taking audio at about half speed **(measured, PW6)**.
+- **Headphone idle timer:** `acsbtfd` disconnects 1200 s after `BTstate`
+  becomes 2 ("Disconnect BT on timeout"), and playing through `mixersink`
+  doesn't reset it. `BTenable 1:1` with Bluetooth already on clears it until
+  the next connection **(measured, PW6)**. With it off, the same call turns it
+  on.
 - **Bluetooth:** `com.lab126.btfd`: `BTstate` 0 off / 1 on (2 seen with
   headphones connected), `BTenable` `1:1` / `0:1` **(measured, PW6)**. `btfd` queues switches in order and reconnects
   remembered devices itself; off just after on took ~20 s with `BTstate` still

@@ -9,7 +9,8 @@
 //! A track has its own process, so letting it go is ending it. What is known
 //! only here is the device: the helper can't tell headphones that left from
 //! ones that are playing, so Bluetooth and `audiomgrd` are asked while it
-//! plays.
+//! plays. And Bluetooth drops headphones 20 minutes after they connect, sound
+//! or not, unless asked to keep them, which starting and resuming do.
 
 use super::{Adapter, Notice, State, Status};
 use anyhow::{Result, ensure};
@@ -54,6 +55,8 @@ pub struct Setup {
     pub connected: Box<Ask>,
     /// Takes the music stream's audio focus.
     pub focus: Box<dyn Fn() + Send>,
+    /// Stops the timer that would disconnect the headphones.
+    pub keep_connected: Box<dyn Fn() + Send>,
     /// Between looks at the two while playing.
     pub output_check: Duration,
     /// A process that should be reporting and says nothing this long is stuck.
@@ -71,6 +74,7 @@ impl Setup {
             bluetooth: Box::new(device::bluetooth),
             connected: Box::new(device::connected),
             focus: Box::new(device::focus),
+            keep_connected: Box::new(device::keep_connected),
             output_check: Duration::from_secs(2),
             silent: Duration::from_secs(30),
         }
@@ -105,6 +109,12 @@ mod device {
             log::warn!("read-along: couldn't take the audio focus");
         }
     }
+
+    pub fn keep_connected() {
+        if let Err(e) = crate::platform::bluetooth::keep_connected() {
+            log::warn!("read-along: {e:#}");
+        }
+    }
 }
 
 /// Elsewhere there is nothing to ask.
@@ -119,6 +129,8 @@ mod device {
     }
 
     pub fn focus() {}
+
+    pub fn keep_connected() {}
 }
 
 /// Starts this same executable as the decoder process, killed by the kernel if
@@ -282,11 +294,22 @@ impl Builtin {
         }
     }
 
+    /// For playback that starts or resumes with headphones connected. Never
+    /// unless the radio reads on: asking would turn it on.
+    fn keep_connected(&self) {
+        if (self.setup.bluetooth)() == Some(true) && (self.setup.connected)() == Some(true) {
+            (self.setup.keep_connected)();
+        }
+    }
+
     fn start(&mut self, path: &Path, position: f64, paused: bool) -> Result<(), Notice> {
         if self.unheard().is_some() {
             return Err(NO_BLUETOOTH);
         }
         (self.setup.focus)();
+        if !paused {
+            self.keep_connected();
+        }
         let helper = self.setup.helper.clone();
         let start = Start { helper, file: path.to_owned(), position, speed: self.speed, paused };
         let link = (self.setup.launch)(&start).map_err(|e| Notice::with("readalong-error-output", e.to_string()))?;
@@ -350,6 +373,9 @@ impl Adapter for Builtin {
 
     fn set_paused(&mut self, paused: bool) -> Result<()> {
         let unheard = !paused && self.unheard().is_some();
+        if !paused {
+            self.keep_connected();
+        }
         let Some(track) = &mut self.track else { anyhow::bail!("no track is open") };
         if paused {
             track.send(Command::Pause)?;

@@ -4,7 +4,7 @@
 use super::*;
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter};
 use std::process::Command as Program;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The process's ends.
@@ -36,6 +36,8 @@ impl Process {
 struct Device {
     radio: Arc<AtomicBool>,
     connected: Arc<AtomicBool>,
+    /// How often the headphones were asked to stay.
+    kept: Arc<AtomicUsize>,
     /// The other ends of the process last started.
     process: Arc<Mutex<Option<Process>>>,
 }
@@ -52,8 +54,10 @@ fn player(silent: Duration, child: impl Fn() -> Option<Child> + Send + 'static) 
     let device = Device {
         radio: Arc::new(AtomicBool::new(true)),
         connected: Arc::new(AtomicBool::new(true)),
+        kept: Arc::default(),
         process: Arc::default(),
     };
+    let kept = device.kept.clone();
     let (radio, connected, started) = (device.radio.clone(), device.connected.clone(), device.process.clone());
     let setup = Setup {
         helper: "audioout".into(),
@@ -66,6 +70,9 @@ fn player(silent: Duration, child: impl Fn() -> Option<Child> + Send + 'static) 
         bluetooth: Box::new(move || Some(radio.load(Ordering::SeqCst))),
         connected: Box::new(move || Some(connected.load(Ordering::SeqCst))),
         focus: Box::new(|| {}),
+        keep_connected: Box::new(move || {
+            kept.fetch_add(1, Ordering::SeqCst);
+        }),
         output_check: Duration::ZERO,
         silent,
     };
@@ -152,6 +159,32 @@ fn headphones_that_leave_pause_it_and_play_goes_back_over_what_was_lost() {
         player.set_paused(false).unwrap();
         assert_eq!(process.command(), "5 seek 15");
     }
+}
+
+#[test]
+fn headphones_are_asked_to_stay_only_when_playback_starts_with_them_connected() {
+    let (mut player, device) = player(LONG, || None);
+    let kept = || device.kept.load(Ordering::SeqCst);
+    player.open(Path::new("book.m4a"), 0.0, true, 1.0).unwrap();
+    assert_eq!(kept(), 0, "opened paused");
+    player.set_paused(false).unwrap();
+    assert_eq!(kept(), 1);
+    player.set_paused(true).unwrap();
+    assert_eq!(kept(), 1, "paused");
+
+    // With the radio off the call would turn it on.
+    for gone in [&device.radio, &device.connected] {
+        gone.store(false, Ordering::SeqCst);
+        player.set_paused(false).unwrap();
+        assert_eq!(kept(), 1);
+        gone.store(true, Ordering::SeqCst);
+        player.set_paused(true).unwrap();
+    }
+
+    // The next file starts playing.
+    player.stop().unwrap();
+    player.open(Path::new("book.m4a"), 0.0, false, 1.0).unwrap();
+    assert_eq!(kept(), 2);
 }
 
 #[test]
